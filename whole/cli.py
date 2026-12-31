@@ -1,6 +1,9 @@
 """whole CLI.
 
   whole check    <file.whole>
+  whole context  <file.whole> [--node <Name>] [--budget <chars>] [--json]
+                              compact map, or one node + its dependencies,
+                              sized for a small agent context window
   whole graph    <file.whole>
   whole simulate <file.whole>
   whole build    <file.whole> [--out dist] [--single-file] [--hashed-assets]
@@ -139,7 +142,7 @@ def main(argv=None):
         return hosted_ops_main([sub] + argv[1:])
     ap = argparse.ArgumentParser(prog="whole")
     ap.add_argument("command", choices=[
-        "check", "graph", "build", "simulate", "native", "serve",
+        "check", "context", "graph", "build", "simulate", "native", "serve",
         "mcp", "benchmark", "visual", "eject", "import", "sync",
         "registry-list", "registry-verify", "registry-publish",
         "registry-install", "model-benchmark", "playground", "docs",
@@ -186,6 +189,13 @@ def main(argv=None):
     ap.add_argument("--scheduler", action="store_true")
     ap.add_argument("--allow-test-authenticator", action="store_true")
     ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--node", default=None,
+                    help="context: emit only this node + direct dependencies")
+    ap.add_argument("--budget", type=int, default=None,
+                    help="context: cap output at this many characters; "
+                         "omissions are named with their fetch command")
+    ap.add_argument("--json", action="store_true",
+                    help="context: machine-readable output for agents")
     ap.add_argument("--skip-benchmark", action="store_true")
     ap.add_argument("--test-count", type=int, default=None)
     ap.add_argument("--write", "-w", action="store_true")
@@ -613,6 +623,32 @@ def main(argv=None):
         print(json.dumps([{"code": "W000", "severity": "error",
                            "message": str(e)}], indent=2))
         return 1
+
+    if args.command == "context":
+        from .context import context_map, context_slice, context_json
+        try:
+            with open(args.file, encoding="utf-8") as f:
+                source = f.read()
+        except OSError:
+            source = None
+        try:
+            if args.json:
+                print(context_json(graph, name=args.node, source=source,
+                                   budget=args.budget,
+                                   file_label=args.file), end="")
+            elif args.node:
+                print(context_slice(graph, args.node, source=source,
+                                    budget=args.budget,
+                                    file_label=args.file), end="")
+            else:
+                print(context_map(graph, source=source,
+                                  budget=args.budget,
+                                  file_label=args.file), end="")
+        except KeyError as e:
+            print(json.dumps([{"code": "W000", "severity": "error",
+                               "message": str(e)}], indent=2))
+            return 1
+        return 0
 
     if args.command == "graph":
         print(json.dumps(graph, indent=2))
