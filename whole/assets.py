@@ -387,9 +387,10 @@ def split_web_app(page, *, hashed=False, css_name="app.css",
                 "refusing")
         if type_value not in ("text/javascript",
                               "application/javascript"):
-            warnings.append(
-                f"non-executable <script type={type_value!r}> data "
-                "block left inline (CSP script-src does not govern it)")
+            if type_value != "application/ld+json":
+                warnings.append(
+                    f"non-executable <script type={type_value!r}> data "
+                    "block left inline (CSP script-src does not govern it)")
             continue
         extra = set(attrs) - {"type"}
         if extra:
@@ -586,6 +587,9 @@ def write_external_build(graph_or_html, out_dir, manifests=None,
 
     contents = {"index.html": result["index_html"]}
     contents.update(result["assets"])
+    if graph is not None:
+        from .generator import seo_files
+        contents.update(seo_files(graph))
     if manifests is not None:
         contents["manifests.json"] = json.dumps(manifests, indent=2) + "\n"
     if graph is not None:

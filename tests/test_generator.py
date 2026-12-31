@@ -169,9 +169,11 @@ class TestGenericLowering(unittest.TestCase):
         self.assertNotIn("<script>alert", page)
         self.assertNotIn("<img src=x", page)
         self.assertNotIn("red;}</style>", page)
-        # exactly one script element: the generated app itself
+        # one executable script (the app) + one JSON-LD data block
         self.assertEqual(page.count("<script>"), 1)
-        self.assertEqual(page.count("</script>"), 1)
+        self.assertEqual(page.count(
+            '<script type="application/ld+json">'), 1)
+        self.assertEqual(page.count("</script>"), 2)
 
     @unittest.skipUnless(shutil.which("node"), "node not available")
     def test_generated_javascript_is_valid(self):

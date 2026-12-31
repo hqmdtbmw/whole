@@ -1746,6 +1746,76 @@ renderAll();
 """
 
 
+
+# --- search-engine emission: browsers/crawlers recognise the product ---
+def _seo_description(product, limit=160):
+    text = " ".join(_text(product["fields"].get("outcome")).split())
+    if not text:
+        text = f"{product['name']}, built with Whole."
+    if len(text) > limit:
+        cut = text[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:")
+        text = (cut or text[:limit - 1]) + "\u2026"
+    return text
+
+
+def _seo_url(product):
+    """Declared canonical/site URL only; never invented."""
+    for key in ("url", "site", "canonical"):
+        value = _text(product["fields"].get(key)).strip()
+        if re.fullmatch(r"https?://[^\s\"<>]+", value):
+            return value
+    return None
+
+
+def seo_head(product):
+    """Meta description, robots, Open Graph, Twitter card, canonical
+    (only when declared) and JSON-LD, all escaped from the graph."""
+    esc = html.escape
+    title = f"{product['name']} \u2014 built with Whole"
+    desc = _seo_description(product)
+    url = _seo_url(product)
+    lines = [
+        f'<meta name="description" content="{esc(desc, quote=True)}">',
+        '<meta name="robots" content="index,follow">',
+        f'<meta property="og:title" content="{esc(title, quote=True)}">',
+        f'<meta property="og:description" content="{esc(desc, quote=True)}">',
+        '<meta property="og:type" content="website">',
+        '<meta name="twitter:card" content="summary">',
+        f'<meta name="twitter:title" content="{esc(title, quote=True)}">',
+        f'<meta name="twitter:description" content="{esc(desc, quote=True)}">',
+    ]
+    if url:
+        lines.append(f'<link rel="canonical" href="{esc(url, quote=True)}">')
+        lines.append(f'<meta property="og:url" content="{esc(url, quote=True)}">')
+    data = {"@context": "https://schema.org", "@type": "WebApplication",
+            "name": product["name"], "description": desc,
+            "applicationCategory": "WebApplication"}
+    if url:
+        data["url"] = url
+    blob = (json.dumps(data, ensure_ascii=False)
+            .replace("<", "\\u003c").replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029"))
+    lines.append(f'<script type="application/ld+json">{blob}</script>')
+    return "\n".join(lines)
+
+
+def seo_files(graph):
+    """sitemap.xml + robots.txt for a build directory."""
+    products = by_kind(graph, "product")
+    product = products[0] if products else {
+        "name": "Whole", "kind": "product", "fields": {}}
+    url = _seo_url(product)
+    loc = html.escape(url or "/", quote=True)
+    sitemap = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+               '<urlset xmlns="http://www.sitemaps.org/schemas/'
+               'sitemap/0.9">\n'
+               f"<url><loc>{loc}</loc></url>\n</urlset>\n")
+    robots = "User-agent: *\nAllow: /\n"
+    if url:
+        robots += f"Sitemap: {url.rstrip('/')}/sitemap.xml\n"
+    return {"sitemap.xml": sitemap, "robots.txt": robots}
+
+
 def web_app(graph):
     esc = html.escape
     products = by_kind(graph, "product")
@@ -1951,6 +2021,7 @@ def web_app(graph):
 <meta http-equiv="Content-Security-Policy" content="{esc(_csp, quote=True)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(product['name'])} — built with Whole</title>
+{seo_head(product)}
 <style>{css}</style></head><body>{skip_html}
 <div id="offline">You are offline. Work queues on this device and reconciles on reconnect.<span id="queue-count"></span></div>
 <header><h1>{esc(product['name'])} <span>whole.</span></h1>
