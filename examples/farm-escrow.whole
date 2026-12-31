@@ -1,0 +1,222 @@
+# HarvestEscrow — produce escrow with enforced money rules.
+# Rebuilt from benchmark/authoring-round2/farm-escrow, where the fee
+# split, escrow release conditions and the transporter deposit were
+# prose. Here they are money: rules (AGENTS.md section 20) enforced by
+# the simulator, the runtime and the generated web app: early escrow
+# release, split rounding theft, unbalanced funding and dispatch
+# without a recorded deposit are refused before anything is written.
+# ReleasePartialEscrow caps cumulative partial releases at the
+# delivered proportion of the hold and splits by per-order
+# percentages that must sum to exactly 100. Amounts are exact
+# minor units.
+
+product HarvestEscrow {
+  outcome: "A buyer funds escrow for a produce lot, a transporter is dispatched only against a recorded deposit, and on confirmed delivery the escrow splits exactly between farmer, aggregator and transporter."
+  non_goals: [credit_lending, price_speculation, cross_border_trade]
+  targets: [web, server, agent_mcp]
+}
+
+actor Farmer
+actor Buyer
+actor Aggregator
+actor Transporter
+actor Arbitrator
+
+entity ProduceLot {
+  fields: [reference: Text unique, farmer: Text, crop: Text, price_minor: Money, status: Status]
+  lifecycle: [listed, reserved, sold, expired]
+  invariant: "reference is unique for every produce lot"
+  invariant: "price_minor never goes below zero"
+  privacy: "listed lots are visible to buyers and aggregators; farmer contact details only after an order"
+}
+
+entity Order {
+  fields: [reference: Text unique, buyer: Text, lot: ProduceLot, amount_minor: Money, status: Status]
+  lifecycle: [placed, funded, dispatched, delivered, cancelled]
+  invariant: "reference is unique for every order"
+  invariant: "amount_minor never goes below zero"
+  privacy: "visible to the buyer, the farmer of the lot and the Aggregator"
+}
+
+entity EscrowHold {
+  fields: [reference: Text unique, order_ref: Text, amount_minor: Money, released_minor: Money, status: Status]
+  lifecycle: [held, delivered, arbitrated, released, refunded]
+  invariant: "reference is unique for every escrow hold"
+  invariant: "released_minor never goes below zero"
+  privacy: "visible to buyer, farmer and Aggregator for their order; balances are never public"
+}
+
+entity Deposit {
+  fields: [reference: Text unique, order_ref: Text, amount_minor: Money, status: Status]
+  lifecycle: [recorded, confirmed, refunded, void]
+  invariant: "reference is unique for every deposit"
+  invariant: "amount_minor never goes below zero"
+  privacy: "visible to the buyer who paid it and the Aggregator"
+}
+
+entity Settlement {
+  fields: [reference: Text unique, escrow_hold: EscrowHold, amount_minor: Money, farmer_minor: Money, aggregator_minor: Money, transporter_minor: Money, status: Status]
+  lifecycle: [pending, settled, void]
+  invariant: "reference is unique for every settlement"
+  privacy: "visible to farmer, aggregator and transporter for their shares; each sees the full split"
+}
+
+entity PartialSettlement {
+  fields: [reference: Text unique, escrow_hold: EscrowHold, release_minor: Money, farmer_minor: Money, aggregator_minor: Money, transporter_minor: Money, status: Status]
+  lifecycle: [pending, settled, void]
+  invariant: "reference is unique for every partial settlement"
+  invariant: "release_minor never goes below zero"
+  privacy: "visible to farmer, aggregator and transporter for their shares; each sees the full split"
+}
+
+entity Delivery {
+  fields: [reference: Text unique, order_ref: Text, transporter: Text, status: Status]
+  lifecycle: [assigned, picked_up, delivered, failed]
+  invariant: "reference is unique for every delivery"
+  privacy: "visible to the assigned transporter, buyer and Aggregator"
+}
+
+operation ListProduceLot {
+  actor: Farmer
+  input: [reference: Text, farmer: Text, crop: Text, price_minor: Money]
+  effect: "create ProduceLot with status listed"
+  failure: "DuplicateLot: that reference is already listed, open the existing lot instead"
+  offline: "draft the listing on device and publish on reconnect"
+}
+
+operation PlaceOrder {
+  actor: Buyer
+  input: [reference: Text, buyer: Text, lot: ProduceLot, amount_minor: Money]
+  effect: "create Order with status placed"
+  failure: "DuplicateOrder: that reference exists, show the existing order and its escrow state"
+  offline: "queue the order intent; the lot is reserved only on reconnect confirmation"
+}
+
+operation PayIntoEscrow {
+  actor: Buyer
+  input: [reference: Text, order_ref: Text, amount_minor: Money, released_minor: Money, debit_account: Text, credit_account: Text, debit_minor: Money, credit_minor: Money]
+  effect: "create EscrowHold with status held"
+  failure: "UnbalancedFunding: the debit from the buyer and the credit into escrow must match to the minor unit; released_minor starts at 0"
+  offline: "never fund escrow offline; queue the intent and fund on reconnect with the same reference"
+  money: "ledger debit_account=debit_account credit_account=credit_account debit_amount=debit_minor credit_amount=credit_minor"
+}
+
+operation RecordDeposit {
+  actor: Buyer
+  input: [reference: Text, order_ref: Text, amount_minor: Money]
+  effect: "create Deposit with status confirmed"
+  failure: "DuplicateDeposit: that reference is already recorded, show the original deposit"
+  offline: "record the deposit reference on device and confirm on reconnect before any dispatch"
+}
+
+operation DispatchTransporter {
+  actor: Aggregator
+  input: [reference: Text, order_ref: Text, transporter: Text, deposit_required_minor: Money]
+  effect: "create Delivery with status assigned"
+  failure: "DepositMissing: record the confirmed buyer deposit for this order first, then dispatch"
+  offline: "dispatch is refused offline until the deposit record has synced; show the missing deposit honestly"
+  money: "deposit entity=Deposit ref=order_ref reference_field=order_ref amount_field=amount_minor required=deposit_required_minor accepted=[confirmed]"
+}
+
+operation MarkDelivered {
+  actor: Transporter
+  input: [delivery: Delivery]
+  effect: "move Delivery to delivered"
+  failure: "DeliveryNotFound: show assigned deliveries and pick the right one"
+  offline: "record delivery on device with its reference and sync on reconnect"
+}
+
+operation ConfirmDelivery {
+  actor: Aggregator
+  input: [escrow_hold: EscrowHold]
+  effect: "move EscrowHold to delivered"
+  failure: "HoldNotFound: show held escrows for delivered orders and pick the right one"
+  offline: "queue confirmation; escrow cannot release until confirmation syncs"
+}
+
+operation ReleaseEscrow {
+  actor: Aggregator
+  input: [reference: Text, escrow_hold: EscrowHold, amount_minor: Money, farmer_minor: Money, aggregator_minor: Money, transporter_minor: Money, release_minor: Money]
+  effect: "create Settlement with status settled"
+  failure: "ReleaseRefused: escrow releases only after confirmed delivery or arbitration, and the 70/20/10 split must match to the minor unit"
+  offline: "never release escrow offline; queue the intent and release on reconnect after the checks"
+  money: "escrow entity=EscrowHold ref=escrow_hold release_from=[delivered, arbitrated] amount_field=amount_minor released_field=released_minor release_amount=release_minor"
+  money: "split total=amount_minor parts=[farmer_minor:70, aggregator_minor:20, transporter_minor:10]"
+}
+
+operation ReleasePartialEscrow {
+  actor: Aggregator
+  input: [reference: Text, escrow_hold: EscrowHold, release_minor: Money, delivered_pct: Decimal, farmer_pct: Decimal, aggregator_pct: Decimal, transporter_pct: Decimal]
+  effect: "create PartialSettlement with status settled"
+  failure: "PartialReleaseRefused: cumulative partial releases never exceed the delivered proportion of the hold, and the per-order split percentages must sum to exactly 100"
+  offline: "never release escrow offline; queue the intent and release on reconnect after the checks"
+  money: "escrow entity=EscrowHold ref=escrow_hold release_from=[delivered, arbitrated] amount_field=amount_minor released_field=released_minor release_amount=release_minor proportion=delivered_pct"
+  money: "split total=release_minor parts=[farmer_minor:farmer_pct, aggregator_minor:aggregator_pct, transporter_minor:transporter_pct]"
+}
+
+operation ResolveDispute {
+  actor: Arbitrator
+  input: [escrow_hold: EscrowHold]
+  effect: "move EscrowHold to arbitrated"
+  failure: "HoldNotFound: show disputed escrows and pick the right one"
+  offline: "record the arbitration decision on device; it takes effect on reconnect"
+}
+
+operation RefundEscrow {
+  actor: Arbitrator
+  input: [escrow_hold: EscrowHold]
+  effect: "move EscrowHold to refunded"
+  failure: "HoldNotFound: show held escrows and pick the right one; a released escrow cannot be refunded"
+  offline: "never refund offline; queue the decision and refund on reconnect with audit"
+}
+
+journey EscrowSale {
+  steps: [ListProduceLot, PlaceOrder, PayIntoEscrow, RecordDeposit, DispatchTransporter, MarkDelivered, ConfirmDelivery, ReleaseEscrow, receipt]
+  empty: "no lots listed yet: invite farmers to list produce with a price in minor units"
+  error: "release refused before delivery or split mismatch: show the hold state and the exact 70/20/10 shares, never release early"
+  offline: "show the last synced escrow state honestly; funding, dispatch and release wait for reconnect and their checks"
+}
+
+design HarvestDesign {
+  palette: "sunlit cream ground, soil ink text, one harvest green accent; bright market daylight"
+  type: "strong grotesque headings, plain sans body, tabular amounts; five sizes maximum"
+  voice: "plain and exact; amount, hold state and next step first for every actor"
+  motion: "confirmation settles once with weight; nothing floats or glows"
+  background: "#FBF6E9"
+  ink: "#20180C"
+  accent: "#3F6212"
+  font: "Georgia, 'Times New Roman', serif"
+  skin: warm
+}
+
+surface MarketApp {
+  journeys: [EscrowSale]
+  design: HarvestDesign
+  actors: [Farmer, Buyer, Aggregator, Transporter, Arbitrator]
+}
+
+policy Money {
+  rule: "every escrow funding, deposit, release and refund audited with reference and actor; funding balances to the minor unit; release only from delivered or arbitrated; the farmer/aggregator/transporter split is 70/20/10 by largest remainder; amounts are minor units"
+}
+
+policy Access {
+  rule: "each actor sees only their lots, orders, holds and settlements; the Arbitrator alone arbitrates and refunds"
+}
+
+consent AggregatorReleaseConsent {
+  actor: Aggregator
+  operations: [ReleaseEscrow, ReleasePartialEscrow, RefundEscrow]
+  limits: "release and refund only from delivered, arbitrated or cancelled holds, partial releases capped at the delivered proportion, split percentages summing to exactly 100, amounts in minor units"
+}
+
+consent BuyerEscrowConsent {
+  actor: Buyer
+  operations: [PayIntoEscrow, RecordDeposit]
+  limits: "named order only, escrow amount and deposit in minor units as confirmed by the buyer, revocable before funding"
+}
+
+unknown PaymentProvider {
+  blocks: [PayIntoEscrow]
+  question: "Which provider holds escrow funds, or manual bank transfer confirmed by the Aggregator?"
+  safe_default: "manual bank transfer"
+}

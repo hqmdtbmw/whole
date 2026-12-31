@@ -1,0 +1,55 @@
+{
+  "author": "Whole contributors",
+  "contracts": {
+    "provides": {
+      "entities": [
+        "Booking"
+      ],
+      "operations": [
+        "BookHaircut",
+        "CancelBooking"
+      ]
+    },
+    "requires": {
+      "actors": [
+        "Barber",
+        "Customer"
+      ]
+    }
+  },
+  "dependencies": [],
+  "description": "Slot booking with overlap protection: Booking entity, BookHaircut and CancelBooking operations, extracted from the barbershop example.",
+  "evidence": {
+    "checker": {
+      "codes": [],
+      "errors": 0,
+      "warnings": 0
+    },
+    "host": "registry-host/1",
+    "simulator": {
+      "passed": 12,
+      "total": 12
+    }
+  },
+  "files": [
+    {
+      "bytes": 393,
+      "path": "README.md",
+      "sha256": "93efda058ee674fd72dccfd365bc013e21d80d50c8da03d9ecfed7a73f3e8f20"
+    },
+    {
+      "bytes": 963,
+      "path": "fragment.whole",
+      "sha256": "ad16c17bbd15429eb4b526d060859941b8ff29775acd6a7b6e7746735db4b4d6"
+    }
+  ],
+  "license": "Apache-2.0",
+  "name": "booking",
+  "provenance": {
+    "algorithm": "sha256",
+    "content_hash": "8b0401b43b37b7b7dce1a87dba9e458c8ec14c5208068a04e7164f125267345f",
+    "covers": "fragment.whole bytes + NUL + canonical JSON of manifest without provenance"
+  },
+  "schema": "whole-capability/1",
+  "version": "1.0.0"
+}

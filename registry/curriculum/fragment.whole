@@ -1,0 +1,145 @@
+# Curriculum progress capability, extracted from
+# examples/crownry.whole (barber-training operations) and generalised
+# to any taught skill: published modules in sequence, scheduled
+# sessions that never double-book an instructor, a register that marks
+# each learner once per session, and per-learner module progress with
+# a computed completion percent. The host owns its learner, cohort and
+# instructor records; this module references them by code.
+# Host must declare: actor Instructor, actor Trainee.
+
+entity CurriculumModule {
+  fields: [module_code: Text unique, title: Text, sequence: Quantity, required_hours: Quantity, pass_mark: Quantity, skill: Text, status: Status]
+  lifecycle: [draft, published, retired]
+  invariant: "module_code is unique for every curriculum module"
+  invariant: "sequence never goes below zero"
+  invariant: "required_hours never goes below zero"
+  invariant: "pass_mark never goes below zero"
+  privacy: "published modules, sequence and pass marks visible to trainees; drafts visible to instructors only"
+}
+
+entity TrainingSession {
+  fields: [session_reference: Text unique, module_code: Text, cohort_code: Text, instructor_code: Text, slot: TimeRange, room: Text, seats: Quantity, booked_seats: Quantity, status: Status]
+  lifecycle: [scheduled, in_session, completed, cancelled]
+  invariant: "session_reference is unique for every training session"
+  invariant: "seats never goes below zero"
+  invariant: "booked_seats never goes below zero"
+  invariant: "no two scheduled sessions overlap for one instructor_code"
+  invariant: "composite: distinct [session_reference]; disjoint slot for instructor_code; bounded booked_seats <= seats"
+  privacy: "visible to the cohort trainees and instructors; never a public timetable with trainee names"
+}
+
+entity AttendanceRecord {
+  fields: [attendance_reference: Text unique, trainee_code: Text, session_reference: Text, marked_on: Date, presence: Enum[present,late,absent,excused], status: Status]
+  lifecycle: [marked, confirmed, corrected]
+  invariant: "attendance_reference is unique for every attendance record"
+  invariant: "composite: distinct [trainee_code, session_reference] where status in [marked, confirmed]"
+  privacy: "visible to the trainee and instructors; attendance is never published as a ranking"
+}
+
+entity ModuleProgress {
+  fields: [progress_reference: Text unique, trainee_code: Text, module_code: Text, lessons_attended: Quantity, lessons_total: Quantity, completion_percent: Decimal, best_score: Quantity, status: Status]
+  lifecycle: [not_started, in_progress, ready_for_assessment, passed, retry_required]
+  invariant: "progress_reference is unique for every progress record"
+  invariant: "lessons_attended never goes below zero"
+  invariant: "best_score never goes below zero"
+  invariant: "lessons_attended never exceeds lessons_total"
+  invariant: "composite: distinct [trainee_code, module_code] where status in [not_started, in_progress, ready_for_assessment, passed, retry_required]"
+  privacy: "visible to the trainee and instructors; progress is shown as skills proven, never as a league table"
+  computed: "completion_percent = lessons_attended * 100 / lessons_total"
+}
+
+operation CreateCurriculumModule {
+  actor: Instructor
+  input: [module_code: Text, title: Text, sequence: Quantity, required_hours: Quantity, pass_mark: Quantity, skill: Text]
+  requires: "the module teaches one named skill and its pass mark is stated before any trainee is assessed on it"
+  effect: "create CurriculumModule with status draft"
+  failure: "DuplicateModuleCode: open the existing module instead of creating a second one"
+  offline: "draft the module offline, trainees see it only when it publishes on reconnect"
+}
+
+operation PublishCurriculumModule {
+  actor: Instructor
+  input: [curriculum_module: CurriculumModule, module_code: Text]
+  requires: "lessons, required hours and the assessment rubric are final before publication"
+  effect: "move CurriculumModule to published where module_code = module_code"
+  failure: "RubricIncomplete: name the missing rubric detail and keep the module in draft"
+  offline: "queue publication, the module appears to trainees only on reconnect"
+}
+
+operation ScheduleSession {
+  actor: Instructor
+  input: [session_reference: Text, module_code: Text, cohort_code: Text, instructor_code: Text, slot: TimeRange, room: Text, seats: Quantity, booked_seats: Quantity]
+  requires: "the module is published, the room seats cover the cohort, and the instructor is free for the whole slot"
+  effect: "create TrainingSession with status scheduled"
+  failure: "InstructorSlotTaken: offer the instructor nearest free slots, never double-book an instructor"
+  offline: "hold the slot on the instructor device as pending, confirm to the cohort only on reconnect"
+}
+
+operation CompleteSession {
+  actor: Instructor
+  input: [session: TrainingSession, session_reference: Text]
+  requires: "attendance is marked for every enrolled trainee before the session closes"
+  effect: "move TrainingSession to completed where session_reference = session_reference"
+  failure: "RegisterOpen: name the trainees still unmarked and keep the session open"
+  offline: "close the session in the room, attendance and completion sync in order on reconnect"
+}
+
+operation CancelSession {
+  actor: Instructor
+  input: [session: TrainingSession, session_reference: Text, reason: Text]
+  effect: "move TrainingSession to cancelled where session_reference = session_reference"
+  failure: "SessionAlreadyCompleted: the completed session stands, schedule a catch-up session instead"
+  offline: "cancel on device and tell the cohort directly, sync the cancellation and the catch-up offer on reconnect"
+}
+
+operation MarkAttendance {
+  actor: Instructor
+  input: [attendance_reference: Text, trainee_code: Text, session_reference: Text, marked_on: Date, presence: Enum[present,late,absent,excused]]
+  requires: "the trainee is enrolled in the session cohort and the register is marked in the room, not from memory later"
+  effect: "create AttendanceRecord with status marked"
+  failure: "AlreadyMarked: open the existing attendance record and correct it openly, never mark a trainee twice"
+  offline: "mark the register on the instructor device in the room, sync on reconnect with the marked time kept"
+}
+
+operation StartModuleProgress {
+  actor: Trainee
+  input: [progress_reference: Text, trainee_code: Text, module_code: Text, lessons_attended: Quantity, lessons_total: Quantity, best_score: Quantity]
+  requires: "the module is published on the trainee track and earlier sequence modules are passed or formally waived"
+  effect: "create ModuleProgress with status in_progress"
+  failure: "ModuleLocked: show the earlier module still to pass and the next session for it"
+  offline: "start progress on device from the last synced curriculum, confirm on reconnect"
+}
+
+operation RecordLessonProgress {
+  actor: Instructor
+  input: [progress: ModuleProgress, progress_reference: Text]
+  requires: "the trainee attended the session being counted and the register entry is marked present or late"
+  effect: "increment ModuleProgress.lessons_attended by 1 where progress_reference = progress_reference"
+  failure: "ProgressComplete: every lesson is already counted, offer the practical assessment instead"
+  offline: "count the lesson on the instructor device, progress percent updates for the trainee on reconnect"
+}
+
+policy ProgressIntegrity {
+  rule: "progress counts only register entries marked present or late in the room; a wrongly marked register is corrected openly and progress recalculated; completion percent is computed from attended lessons, never typed in"
+}
+
+workflow RegisterClose {
+  trigger: "a training session ends"
+  steps: [MarkAttendance, RecordLessonProgress, CompleteSession]
+  failure: "register still open: the session stays open and the instructor names the unmarked trainees before leaving the room"
+  retry: "remind the instructor once the same evening, then a lead instructor closes the register from the room record"
+  compensation: "a wrongly marked register is corrected openly on the attendance record, progress counts are recalculated and the trainee is told"
+}
+
+budget RegisterLatency {
+  metric: "operation latency"
+  limit: "300ms"
+}
+
+logic ReadinessRule {
+  input: [lessons_attended, lessons_total, required_hours, best_score, pass_mark]
+  output: [ready_for_assessment]
+  rule: "ready only when attended lessons cover the module lessons, required hours are met, and no earlier sequence module is still unpassed without a formal waiver"
+  complexity: "O(n)"
+  contract: [deterministic, terminates, pure]
+}

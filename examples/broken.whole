@@ -1,0 +1,30 @@
+# Deliberately fragmentary: the checker must refuse this.
+product HalfShop {
+  outcome: "book haircuts maybe"
+}
+
+actor Customer
+
+entity Booking {
+  fields: [customer, slot]
+}
+
+operation BookHaircut {
+  actor: Customer
+  effect: "create Booking"
+}
+
+operation Pay {
+  actor: Ghost
+  input: [booking]
+  effect: "charge card"
+  failure: "shrug"
+}
+
+journey Book {
+  steps: [BookHaircut]
+}
+
+surface App {
+  journeys: [Book, MissingJourney]
+}

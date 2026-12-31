@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Generated Whole output (rebuild, never commit)
+dist/
+release/
+docs-site/
+skins.html
+skins-gallery.html
+sbom.spdx.json
+*.sbom.spdx.json
+
+# Runtime state / databases
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Keys and secrets — never commit
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+whole-sync.key
+*.secret
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Node (editor extension / DOM harness, if used locally)
+node_modules/
+npm-debug.log*

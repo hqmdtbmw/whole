@@ -1,0 +1,816 @@
+# Crownry — barber-training academy operations in one product graph.
+# Trainees enrol in cohorts, instructors teach curriculum modules in
+# scheduled sessions, attendance and practical assessments build a
+# progress record, sponsors pay fees under a mandate they control,
+# graduates earn a verifiable certificate and train further in partner
+# shops under a mentor. Authored from scope only; no existing Crownry
+# codebase was touched or read.
+
+product Crownry {
+  outcome: "A trainee can see exactly which chair skills they have proven, what session comes next and what fee remains; instructors run the register, assessments and placements from one board; sponsors pay under a mandate they control."
+  non_goals: [public_barbershop_booking, product_shop, video_course_streaming]
+  targets: [web, android, server, agent_mcp]
+}
+
+actor Trainee
+actor Instructor
+actor LeadInstructor extends Instructor
+actor Mentor
+actor Sponsor
+actor AcademyOwner
+actor Admin extends AcademyOwner
+actor Visitor
+
+entity TraineeProfile {
+  fields: [trainee_code: Text unique, full_name: Text, email: Email private, phone: Phone private, date_of_birth: Date owner_only, sponsor_name: Text optional, sponsor_phone: Phone optional, "track: Enum[foundation", advanced, colour, "bridal_styling]", lessons_attended: Quantity, assessments_passed: Quantity, status: Status]
+  lifecycle: [applied, enrolled, in_training, placement_ready, graduated, suspended, withdrawn]
+  invariant: "trainee_code is unique for every trainee record"
+  invariant: "lessons_attended never goes below zero"
+  invariant: "assessments_passed never goes below zero"
+  invariant: "a trainee under eighteen is enrolled only with a named sponsor and a reachable sponsor phone"
+  privacy: "full record visible to the trainee, their linked Sponsor, Instructor, LeadInstructor and Admin; Visitor sees nothing except a certificate the trainee chooses to verify"
+}
+
+entity InstructorProfile {
+  fields: [instructor_code: Text unique, full_name: Text, "speciality: Enum[clipper_work", razor_finish, beard_design, colour, "bridal_styling]", chair_number: Quantity, max_trainees: Quantity, active_trainees: Quantity, status: Status]
+  lifecycle: [invited, active, on_leave, retired]
+  invariant: "instructor_code is unique for every instructor record"
+  invariant: "chair_number never goes below zero"
+  invariant: "active_trainees never goes below zero"
+  invariant: "composite: distinct [instructor_code]; bounded active_trainees <= max_trainees"
+  privacy: "name, speciality and chair number visible to trainees and sponsors; trainee load visible to LeadInstructor and Admin only"
+}
+
+entity Cohort {
+  fields: [cohort_code: Text unique, name: Text, "track: Enum[foundation", advanced, colour, "bridal_styling]", starts_on: Date, ends_on: Date, capacity: Quantity, enrolled_count: Quantity, lead_instructor: InstructorProfile, status: Status]
+  lifecycle: [draft, enrolling, in_session, completed, cancelled]
+  invariant: "cohort_code is unique for every cohort"
+  invariant: "capacity never goes below zero"
+  invariant: "enrolled_count never goes below zero"
+  invariant: "composite: bounded enrolled_count <= capacity"
+  privacy: "name, track, dates and remaining places visible to Visitor and Trainee; the trainee list visible to its Instructor, LeadInstructor and Admin only"
+}
+
+entity CurriculumModule {
+  fields: [module_code: Text unique, title: Text, sequence: Quantity, required_hours: Quantity, pass_mark: Quantity, "skill: Enum[clipper_work", razor_finish, beard_design, colour, bridal_styling, "consultation]", status: Status]
+  lifecycle: [draft, published, retired]
+  invariant: "module_code is unique for every curriculum module"
+  invariant: "sequence never goes below zero"
+  invariant: "required_hours never goes below zero"
+  invariant: "pass_mark never goes below zero"
+  privacy: "published modules, sequence and pass marks visible to Trainee, Sponsor and Visitor; drafts visible to LeadInstructor and Admin only"
+}
+
+entity TrainingSession {
+  fields: [session_reference: Text unique, curriculum_module: CurriculumModule, cohort: Cohort, instructor: InstructorProfile, slot: TimeRange, room: Text, seats: Quantity, booked_seats: Quantity, status: Status]
+  lifecycle: [scheduled, in_session, completed, cancelled]
+  invariant: "session_reference is unique for every training session"
+  invariant: "seats never goes below zero"
+  invariant: "booked_seats never goes below zero"
+  invariant: "no two scheduled sessions overlap for one instructor"
+  invariant: "composite: distinct [session_reference]; disjoint slot for instructor; bounded booked_seats <= seats"
+  privacy: "visible to the cohort trainees, their sponsors, the session Instructor, LeadInstructor and Admin; never a public timetable with trainee names"
+}
+
+entity AttendanceRecord {
+  fields: [attendance_reference: Text unique, trainee: TraineeProfile, session: TrainingSession, marked_on: Date, "presence: Enum[present", late, absent, "excused]", status: Status]
+  lifecycle: [marked, confirmed, corrected]
+  invariant: "attendance_reference is unique for every attendance record"
+  invariant: "composite: distinct [trainee, session] where status in [marked, confirmed]"
+  privacy: "visible to the trainee, their linked Sponsor, the session Instructor, LeadInstructor and Admin; attendance is never published as a ranking"
+}
+
+entity ModuleProgress {
+  fields: [progress_reference: Text unique, trainee: TraineeProfile, curriculum_module: CurriculumModule, lessons_attended: Quantity, lessons_total: Quantity, completion_percent: Decimal, best_score: Quantity, status: Status]
+  lifecycle: [not_started, in_progress, ready_for_assessment, passed, retry_required]
+  invariant: "progress_reference is unique for every progress record"
+  invariant: "lessons_attended never goes below zero"
+  invariant: "best_score never goes below zero"
+  invariant: "composite: bounded lessons_attended <= lessons_total"
+  invariant: "composite: distinct [trainee, curriculum_module] where status in [not_started, in_progress, ready_for_assessment, passed, retry_required]"
+  privacy: "visible to the trainee, their linked Sponsor, Instructor, LeadInstructor and Admin; progress is shown as skills proven, never as a league table"
+  computed: "completion_percent = lessons_attended * 100 / lessons_total"
+}
+
+entity PracticalAssessment {
+  fields: [assessment_reference: Text unique, trainee: TraineeProfile, curriculum_module: CurriculumModule, assessor: InstructorProfile, score: Quantity, "verdict: Enum[pass", retry, "fail] optional", assessed_on: Date, evidence_photo: File optional, status: Status]
+  lifecycle: [scheduled, in_progress, passed, retry_required, appealed, resolved]
+  invariant: "assessment_reference is unique for every practical assessment"
+  invariant: "score never goes below zero"
+  privacy: "visible to the trainee, their linked Sponsor, the assessor, LeadInstructor and Admin; evidence photos are never public and need the trainee consent declared below"
+}
+
+entity Enrollment {
+  fields: [enrollment_reference: Text unique, trainee: TraineeProfile, cohort: Cohort, fee_due: Money, fee_paid: Money, balance: Money, status: Status]
+  lifecycle: [applied, enrolled, deferred, completed, withdrawn]
+  invariant: "enrollment_reference is unique for every enrollment"
+  invariant: "fee_due never goes below zero"
+  invariant: "fee_paid never goes below zero"
+  invariant: "composite: distinct [trainee, cohort] where status in [applied, enrolled]; bounded fee_paid <= fee_due"
+  privacy: "visible to the trainee, their linked Sponsor and Admin; instructors see enrolled or not, never fee or balance state"
+  computed: "balance = fee_due - fee_paid"
+}
+
+entity FeePayment {
+  fields: [payment_reference: Text unique, enrollment: Enrollment, amount: Money, "method: Enum[bank_transfer", card, "cash]", paid_on: Date, status: Status]
+  lifecycle: [initiated, confirmed, failed, refunded, void]
+  invariant: "payment_reference is unique for every fee payment attempt"
+  invariant: "amount never goes below zero"
+  privacy: "visible to the paying Sponsor or Trainee and Admin; receipts show amount, enrollment and reference only, never card or account details"
+}
+
+entity SponsorMandate {
+  fields: [mandate_reference: Text unique, enrollment: Enrollment, sponsor_phone: Phone, per_charge_limit: Money, total_limit: Money, expires_on: Date, status: Status]
+  lifecycle: [active, paused, revoked, expired]
+  invariant: "mandate_reference is unique for every sponsor mandate"
+  invariant: "per_charge_limit never goes below zero"
+  invariant: "total_limit never goes below zero"
+  privacy: "visible to the granting Sponsor and Admin; limits are never shown to instructors, mentors or other sponsors"
+}
+
+entity Certificate {
+  fields: [certificate_reference: Text unique, trainee: TraineeProfile, cohort: Cohort, "grade: Enum[distinction", merit, "pass]", issued_on: Date, verification_code: Text unique, status: Status]
+  lifecycle: [eligible, issued, revoked, superseded]
+  invariant: "certificate_reference is unique for every certificate"
+  invariant: "verification_code is unique for every certificate"
+  privacy: "anyone holding the verification code sees trainee name, track, grade and issue date only; the full record stays with the trainee, Sponsor and Admin"
+}
+
+entity ShopPartner {
+  fields: [shop_code: Text unique, name: Text, area: Text, chairs: Quantity, placement_slots: Quantity, filled_slots: Quantity, mentor_name: Text, status: Status]
+  lifecycle: [prospect, active, paused, retired]
+  invariant: "shop_code is unique for every partner shop"
+  invariant: "chairs never goes below zero"
+  invariant: "filled_slots never goes below zero"
+  invariant: "composite: bounded filled_slots <= placement_slots"
+  privacy: "name, area and open placement places visible to placement-ready trainees; mentor contact details visible to Admin and the placed trainee only"
+}
+
+entity Placement {
+  fields: [placement_reference: Text unique, trainee: TraineeProfile, shop: ShopPartner, mentor_name: Text, starts_on: Date, ends_on: Date, hours_logged: Quantity, required_hours: Quantity, hours_percent: Decimal, status: Status]
+  lifecycle: [offered, accepted, active, completed, declined, withdrawn]
+  invariant: "placement_reference is unique for every placement"
+  invariant: "hours_logged never goes below zero"
+  invariant: "required_hours never goes below zero"
+  invariant: "composite: distinct [trainee, shop] where status in [offered, accepted, active]"
+  privacy: "visible to the trainee, their linked Sponsor, the named Mentor, LeadInstructor and Admin; hours are progress, never a public ranking"
+  computed: "hours_percent = hours_logged * 100 / required_hours"
+}
+
+entity MentorPairing {
+  fields: [pairing_reference: Text unique, trainee: TraineeProfile, mentor_name: Text, focus: Text, sessions_held: Quantity, status: Status]
+  lifecycle: [proposed, active, paused, completed, ended]
+  invariant: "pairing_reference is unique for every mentor pairing"
+  invariant: "sessions_held never goes below zero"
+  invariant: "composite: distinct [trainee, mentor_name] where status in [proposed, active]"
+  privacy: "visible to the trainee, the named Mentor, LeadInstructor and Admin; session notes are never shown to sponsors or other trainees"
+}
+
+entity ToolKitLoan {
+  fields: [kit_reference: Text unique, trainee: TraineeProfile, kit_name: Text, deposit: Money, issued_on: Date, returned_on: Date optional, status: Status]
+  lifecycle: [issued, returned, overdue, lost]
+  invariant: "kit_reference is unique for every tool kit loan"
+  invariant: "deposit never goes below zero"
+  privacy: "visible to the trainee, their linked Sponsor and Admin; deposit state is never announced to the cohort"
+}
+
+operation RegisterTrainee {
+  actor: Trainee
+  input: [trainee_code: Text, full_name: Text, email: Email private, phone: Phone private, date_of_birth: Date owner_only, sponsor_name: Text, sponsor_phone: Phone, "track: Enum[foundation", advanced, colour, "bridal_styling]", lessons_attended: Quantity, assessments_passed: Quantity]
+  requires: "a trainee under eighteen names a sponsor with a reachable phone before approval"
+  effect: "create TraineeProfile with status applied"
+  failure: "DuplicateTraineeCode: open the existing trainee record instead of registering a second one"
+  offline: "register on device and show the trainee code as pending approval, confirm on reconnect"
+}
+
+operation ApproveTrainee {
+  actor: Admin
+  input: [trainee: TraineeProfile, trainee_code: Text]
+  requires: "sponsor details are complete for a trainee under eighteen and the chosen track has a cohort enrolling"
+  effect: "move TraineeProfile to enrolled where trainee_code = trainee_code"
+  failure: "SponsorMissing: keep the trainee applied and ask the sponsor to complete their contact details"
+  offline: "queue the approval on the academy device, the trainee sees enrolled only after reconnect confirms it"
+}
+
+operation GraduateTrainee {
+  actor: Admin
+  input: [trainee: TraineeProfile, trainee_code: Text]
+  requires: "every published module on the trainee track is passed and any placement hours are complete or formally waived"
+  effect: "move TraineeProfile to graduated where trainee_code = trainee_code"
+  failure: "ModulesOutstanding: name the modules still to pass, graduation never papers over an unproven skill"
+  offline: "queue graduation for Admin confirmation, the certificate is issued only on reconnect"
+}
+
+operation RegisterInstructor {
+  actor: AcademyOwner
+  input: [instructor_code: Text, full_name: Text, "speciality: Enum[clipper_work", razor_finish, beard_design, colour, "bridal_styling]", chair_number: Quantity, max_trainees: Quantity, active_trainees: Quantity]
+  requires: "the chair number is free on the training floor and the trainee cap matches the chairs the instructor can supervise"
+  effect: "create InstructorProfile with status active"
+  failure: "DuplicateInstructorCode: open the existing instructor record instead of registering a second one"
+  offline: "draft the instructor record offline, publish the chair assignment only on reconnect"
+}
+
+operation CreateCohort {
+  actor: AcademyOwner
+  input: [cohort_code: Text, name: Text, "track: Enum[foundation", advanced, colour, "bridal_styling]", starts_on: Date, ends_on: Date, capacity: Quantity, enrolled_count: Quantity, lead_instructor: InstructorProfile]
+  requires: "capacity covers the chairs on the training floor and the lead instructor is named before enrolment opens"
+  effect: "create Cohort with status draft"
+  failure: "DuplicateCohortCode: open the existing cohort instead of creating a second one"
+  offline: "draft the cohort offline, open nothing until reconnect"
+}
+
+operation OpenEnrollment {
+  actor: AcademyOwner
+  input: [cohort: Cohort, cohort_code: Text]
+  requires: "dates, capacity, track fee and lead instructor are final before trainees enrol"
+  effect: "move Cohort to enrolling where cohort_code = cohort_code"
+  failure: "CohortIncomplete: name the missing detail and keep enrolment closed, never take fees for an undefined cohort"
+  offline: "queue the opening, enrolment opens only on reconnect so no trainee joins a cohort others cannot see"
+}
+
+operation StartCohort {
+  actor: LeadInstructor
+  input: [cohort: Cohort, cohort_code: Text]
+  requires: "the first week of sessions is scheduled and every enrolled trainee has a tool kit or a declared loan"
+  effect: "move Cohort to in_session where cohort_code = cohort_code"
+  failure: "SessionsUnscheduled: schedule the first week first, a cohort never starts on an empty register"
+  offline: "start the cohort in the room and record the start on device, sync on reconnect"
+}
+
+operation CreateCurriculumModule {
+  actor: LeadInstructor
+  input: [module_code: Text, title: Text, sequence: Quantity, required_hours: Quantity, pass_mark: Quantity, "skill: Enum[clipper_work", razor_finish, beard_design, colour, bridal_styling, "consultation]"]
+  requires: "the module teaches one named chair skill and its pass mark is stated before any trainee is assessed on it"
+  effect: "create CurriculumModule with status draft"
+  failure: "DuplicateModuleCode: open the existing module instead of creating a second one"
+  offline: "draft the module offline, trainees see it only when it publishes on reconnect"
+}
+
+operation PublishCurriculumModule {
+  actor: LeadInstructor
+  input: [curriculum_module: CurriculumModule, module_code: Text]
+  requires: "lessons, required hours and the practical assessment rubric are final before publication"
+  effect: "move CurriculumModule to published where module_code = module_code"
+  failure: "RubricIncomplete: name the missing rubric detail and keep the module in draft"
+  offline: "queue publication, the module appears to trainees only on reconnect"
+}
+
+operation ScheduleSession {
+  actor: Instructor
+  input: [session_reference: Text, curriculum_module: CurriculumModule, cohort: Cohort, instructor: InstructorProfile, slot: TimeRange, room: Text, seats: Quantity, booked_seats: Quantity]
+  requires: "the module is published, the room chairs cover the seats, and the instructor is free for the whole slot"
+  effect: "create TrainingSession with status scheduled"
+  failure: "InstructorSlotTaken: offer the instructor nearest free slots, never double-book an instructor or a chair row"
+  offline: "hold the slot on the instructor device as pending, confirm to the cohort only on reconnect"
+}
+
+operation CompleteSession {
+  actor: Instructor
+  input: [session: TrainingSession, session_reference: Text]
+  requires: "attendance is marked for every enrolled trainee before the session closes"
+  effect: "move TrainingSession to completed where session_reference = session_reference"
+  failure: "RegisterOpen: name the trainees still unmarked and keep the session open"
+  offline: "close the session in the room, attendance and completion sync in order on reconnect"
+}
+
+operation CancelSession {
+  actor: Instructor
+  input: [session: TrainingSession, session_reference: Text, reason: Text]
+  effect: "move TrainingSession to cancelled where session_reference = session_reference"
+  failure: "SessionAlreadyCompleted: the completed session stands, schedule a catch-up session instead"
+  offline: "cancel on device and tell the cohort directly, sync the cancellation and the catch-up offer on reconnect"
+}
+
+operation MarkAttendance {
+  actor: Instructor
+  input: [attendance_reference: Text, trainee: TraineeProfile, session: TrainingSession, marked_on: Date, "presence: Enum[present", late, absent, "excused]", trainee_code: Text]
+  requires: "the trainee is enrolled in the session cohort and the register is marked in the room, not from memory later"
+  effect: "create AttendanceRecord with status marked; increment TraineeProfile.lessons_attended by 1 where trainee_code = trainee_code when presence = present"
+  failure: "AlreadyMarked: open the existing attendance record and correct it openly, never mark a trainee twice"
+  offline: "mark the register on the instructor device in the room, sync on reconnect with the marked time kept"
+}
+
+operation StartModuleProgress {
+  actor: Trainee
+  input: [progress_reference: Text, trainee: TraineeProfile, curriculum_module: CurriculumModule, lessons_attended: Quantity, lessons_total: Quantity, best_score: Quantity]
+  requires: "the module is published on the trainee track and earlier sequence modules are passed or formally waived"
+  effect: "create ModuleProgress with status in_progress"
+  failure: "ModuleLocked: show the earlier module still to pass and the next session for it"
+  offline: "start progress on device from the last synced curriculum, confirm on reconnect"
+}
+
+operation RecordLessonProgress {
+  actor: Instructor
+  input: [progress: ModuleProgress, progress_reference: Text]
+  requires: "the trainee attended the session being counted and the register entry is marked present or late"
+  effect: "increment ModuleProgress.lessons_attended by 1 where progress_reference = progress_reference"
+  failure: "ProgressComplete: every lesson is already counted, offer the practical assessment instead"
+  offline: "count the lesson on the instructor device, progress percent updates for the trainee on reconnect"
+}
+
+operation ScheduleAssessment {
+  actor: LeadInstructor
+  input: [assessment_reference: Text, trainee: TraineeProfile, curriculum_module: CurriculumModule, assessor: InstructorProfile, score: Quantity, assessed_on: Date]
+  requires: "the trainee progress shows the required lessons attended and the assessor is not the only instructor who taught them the module"
+  effect: "create PracticalAssessment with status scheduled"
+  failure: "NotReadyYet: show the lessons still to attend and the next session, never assess an unready trainee to fill a slot"
+  offline: "hold the assessment slot on device as pending, confirm to the trainee only on reconnect"
+}
+
+operation PassAssessment {
+  actor: Instructor
+  input: [assessment: PracticalAssessment, assessment_reference: Text, score: Quantity, trainee_code: Text]
+  requires: "score meets the published pass mark and the evidence photo, if any, was taken with the trainee consent"
+  effect: "move PracticalAssessment to passed where assessment_reference = assessment_reference; set PracticalAssessment.score to score where assessment_reference = assessment_reference; set PracticalAssessment.verdict to pass where assessment_reference = assessment_reference; increment TraineeProfile.assessments_passed by 1 where trainee_code = trainee_code"
+  failure: "BelowPassMark: record the retry path with the exact skills to practise, never round a score up to a pass"
+  offline: "record the result in the room with the trainee present, progress and certificate eligibility update on reconnect"
+}
+
+operation RequireRetry {
+  actor: Instructor
+  input: [assessment: PracticalAssessment, assessment_reference: Text, score: Quantity]
+  requires: "the feedback names the exact chair skills to practise and the earliest retry date"
+  effect: "move PracticalAssessment to retry_required where assessment_reference = assessment_reference; set PracticalAssessment.score to score where assessment_reference = assessment_reference; set PracticalAssessment.verdict to retry where assessment_reference = assessment_reference"
+  failure: "FeedbackMissing: keep the assessment open until the trainee is told what to practise, a bare score is not feedback"
+  offline: "give the feedback in the room and record it on device, the retry date confirms on reconnect"
+}
+
+operation AppealAssessment {
+  actor: Trainee
+  input: [assessment: PracticalAssessment, assessment_reference: Text, reason: Text]
+  requires: "appeal raised within seven days with the rubric point in dispute stated plainly"
+  effect: "move PracticalAssessment to appealed where assessment_reference = assessment_reference"
+  failure: "AppealWindowClosed: the recorded result stands, the LeadInstructor records the complaint and offers a fresh assessment"
+  offline: "record the appeal on device with timestamp, the LeadInstructor sees it first on reconnect"
+}
+
+operation ResolveAppeal {
+  actor: LeadInstructor
+  input: [assessment: PracticalAssessment, assessment_reference: Text, decision: Text]
+  requires: "a second assessor reviewed the evidence and the decision cites the rubric point applied"
+  effect: "move PracticalAssessment to resolved where assessment_reference = assessment_reference"
+  failure: "EvidenceMissing: keep the assessment appealed and name the evidence still needed"
+  offline: "record the decision with the trainee present, publish the corrected progress on reconnect"
+}
+
+operation EnrollTrainee {
+  actor: Trainee
+  input: [enrollment_reference: Text, trainee: TraineeProfile, cohort: Cohort, fee_due: Money, fee_paid: Money, cohort_code: Text]
+  requires: "the trainee is approved, the cohort is enrolling, and enrolled_count is below capacity or the trainee is waitlisted honestly"
+  effect: "create Enrollment with status enrolled; increment Cohort.enrolled_count by 1 where cohort_code = cohort_code"
+  failure: "CohortFull: offer the waitlist and the next cohort dates, never oversell a chair"
+  offline: "record the enrolment intent on device with its reference, confirm the place or waitlist position on reconnect"
+}
+
+operation WithdrawEnrollment {
+  actor: Trainee
+  input: [enrollment: Enrollment, enrollment_reference: Text, cohort_code: Text, reason: Text]
+  requires: "withdrawal terms and any fee refund due are shown to the trainee and sponsor before confirming"
+  effect: "move Enrollment to withdrawn where enrollment_reference = enrollment_reference; decrement Cohort.enrolled_count by 1 where cohort_code = cohort_code"
+  failure: "CohortAlreadyCompleted: the completed enrollment stands, talk to Admin about certificate and records"
+  offline: "record the withdrawal on device with timestamp, Admin confirms the place release and refund on reconnect"
+}
+
+operation GrantSponsorMandate {
+  actor: Sponsor
+  input: [mandate_reference: Text, enrollment: Enrollment, sponsor_phone: Phone, per_charge_limit: Money, total_limit: Money, expires_on: Date]
+  requires: "sponsor confirms the named enrollment, per-charge cap, total cap and expiry in plain language"
+  effect: "create SponsorMandate with status active"
+  failure: "MandateRefused: keep manual payment open, never schedule a charge without explicit consent"
+  offline: "record the intent on device, activate the mandate only after reconnect and re-confirmation"
+}
+
+operation PayTrainingFee {
+  actor: Sponsor
+  input: [payment_reference: Text, enrollment: Enrollment, amount: Money, "method: Enum[bank_transfer", card, "cash]", paid_on: Date, enrollment_reference: Text]
+  requires: "an active mandate covers this enrollment and amount, or the payer confirms this single payment; amount never exceeds the balance still owed"
+  effect: "create FeePayment with status confirmed; increment Enrollment.fee_paid by amount where enrollment_reference = enrollment_reference"
+  failure: "PaymentFailed: enrollment and balance are unchanged, offer retry, bank transfer, or cash at the academy desk"
+  offline: "never charge offline; queue the intent and charge only on reconnect under the mandate"
+}
+
+operation RefundTrainingFee {
+  actor: Admin
+  input: [payment: FeePayment, amount: Money, reason: Text, enrollment_reference: Text]
+  requires: "refund goes to the original payment method and never exceeds the amount paid for that enrollment"
+  effect: "move FeePayment to refunded; decrement Enrollment.fee_paid by amount where enrollment_reference = enrollment_reference"
+  failure: "AlreadyRefunded: show the earlier refund reference and stop, never refund twice"
+  offline: "queue the refund for Admin approval, execute only on reconnect with audit"
+}
+
+operation RevokeSponsorMandate {
+  actor: Sponsor
+  input: [mandate: SponsorMandate]
+  effect: "move SponsorMandate to revoked"
+  failure: "AlreadyRevoked: confirm no future charge is scheduled and offer manual payment"
+  offline: "revoke on device immediately, block queued charges, and confirm revocation on reconnect"
+}
+
+operation IssueCertificate {
+  actor: Admin
+  input: [certificate_reference: Text, trainee: TraineeProfile, cohort: Cohort, "grade: Enum[distinction", merit, "pass]", issued_on: Date, verification_code: Text]
+  requires: "every published module on the track is passed and the grade follows the published grading rule"
+  effect: "create Certificate with status issued"
+  failure: "ModulesOutstanding: name the modules still to pass, a certificate is never issued on attendance alone"
+  offline: "queue issuance, the verification code works only after reconnect confirms the record"
+}
+
+operation RevokeCertificate {
+  actor: Admin
+  input: [certificate: Certificate, certificate_reference: Text, reason: Text]
+  requires: "revocation reason is recorded and the trainee is told before the verification result changes"
+  effect: "move Certificate to revoked where certificate_reference = certificate_reference"
+  failure: "AlreadyRevoked: show the earlier revocation and stop"
+  offline: "queue revocation for Admin confirmation, verification changes only on reconnect"
+}
+
+operation RegisterShopPartner {
+  actor: AcademyOwner
+  input: [shop_code: Text, name: Text, area: Text, chairs: Quantity, placement_slots: Quantity, filled_slots: Quantity, mentor_name: Text]
+  requires: "the shop names its mentor, its chairs and how many trainees it can supervise at once"
+  effect: "create ShopPartner with status active"
+  failure: "DuplicateShopCode: open the existing partner shop instead of registering a second one"
+  offline: "draft the partner record offline, trainees see placement places only on reconnect"
+}
+
+operation OfferPlacement {
+  actor: Admin
+  input: [placement_reference: Text, trainee: TraineeProfile, shop: ShopPartner, mentor_name: Text, starts_on: Date, ends_on: Date, hours_logged: Quantity, required_hours: Quantity]
+  requires: "the trainee is placement-ready, the shop has an open slot, and the placement terms are shown to trainee and sponsor first"
+  effect: "create Placement with status offered"
+  failure: "ShopFull: offer the next partner shop with an open chair, never promise a placement that does not exist"
+  offline: "draft the offer offline, the trainee sees it only when the shop confirms on reconnect"
+}
+
+operation AcceptPlacement {
+  actor: Trainee
+  input: [placement: Placement, placement_reference: Text]
+  requires: "the trainee has seen the shop, mentor, dates, hours and travel expectation before accepting"
+  effect: "move Placement to accepted where placement_reference = placement_reference"
+  failure: "OfferExpired: show the next open placement places, never pressure a trainee into an expired offer"
+  offline: "accept on device with timestamp, the shop confirms the chair on reconnect"
+}
+
+operation StartPlacement {
+  actor: Mentor
+  input: [placement: Placement, placement_reference: Text, shop_code: Text]
+  requires: "the trainee arrived for the first shift and the mentor walked them through shop rules and hygiene"
+  effect: "move Placement to active where placement_reference = placement_reference; increment ShopPartner.filled_slots by 1 where shop_code = shop_code"
+  failure: "TraineeAbsent: keep the placement accepted and agree a new start date with the trainee and Admin"
+  offline: "start the placement in the shop and record it on device, sync on reconnect"
+}
+
+operation LogPlacementHours {
+  actor: Trainee
+  input: [placement: Placement, placement_reference: Text, hours: Quantity]
+  requires: "hours were worked in the partner shop under the named mentor and are logged the same week"
+  effect: "increment Placement.hours_logged by hours where placement_reference = placement_reference"
+  failure: "PlacementNotActive: hours count only inside an active placement, talk to the mentor and Admin"
+  offline: "log hours on device in the shop, the mentor confirms them on reconnect"
+}
+
+operation CompletePlacement {
+  actor: Mentor
+  input: [placement: Placement, placement_reference: Text, shop_code: Text]
+  requires: "required hours are logged and the mentor signed the final skills checklist with the trainee"
+  effect: "move Placement to completed where placement_reference = placement_reference; decrement ShopPartner.filled_slots by 1 where shop_code = shop_code"
+  failure: "HoursOutstanding: show the hours still to log and agree the remaining shifts"
+  offline: "complete in the shop with the trainee present, certificate eligibility updates on reconnect"
+}
+
+operation PairMentor {
+  actor: LeadInstructor
+  input: [pairing_reference: Text, trainee: TraineeProfile, mentor_name: Text, focus: Text, sessions_held: Quantity]
+  requires: "the mentor agreed to the pairing and the focus names the chair skill the trainee is building next"
+  effect: "create MentorPairing with status active"
+  failure: "MentorAtCapacity: offer the next mentor with capacity, never overload one mentor with silent pairings"
+  offline: "draft the pairing offline, trainee and mentor see it only on reconnect"
+}
+
+operation RecordMentorSession {
+  actor: Mentor
+  input: [pairing: MentorPairing, pairing_reference: Text]
+  requires: "the session happened with the trainee present and one next practice step was agreed"
+  effect: "increment MentorPairing.sessions_held by 1 where pairing_reference = pairing_reference"
+  failure: "PairingEnded: the pairing is closed, ask the LeadInstructor for a new pairing instead"
+  offline: "record the session in the shop on device, sync on reconnect"
+}
+
+operation EndMentorship {
+  actor: Mentor
+  input: [pairing: MentorPairing, pairing_reference: Text, reason: Text]
+  effect: "move MentorPairing to completed where pairing_reference = pairing_reference"
+  failure: "AlreadyEnded: show the closing note and stop"
+  offline: "close the pairing in the shop with the trainee present, sync on reconnect"
+}
+
+operation IssueToolKit {
+  actor: Admin
+  input: [kit_reference: Text, trainee: TraineeProfile, kit_name: Text, deposit: Money, issued_on: Date]
+  requires: "kit contents are checked with the trainee and the deposit terms are shown before issue"
+  effect: "create ToolKitLoan with status issued"
+  failure: "KitAlreadyOut: show who holds the kit and when it is due back, never issue one kit twice"
+  offline: "issue in the room and record on device, deposit state confirms on reconnect"
+}
+
+operation ReturnToolKit {
+  actor: Admin
+  input: [loan: ToolKitLoan, kit_reference: Text]
+  requires: "kit contents are checked with the trainee and any missing item is named before the deposit is settled"
+  effect: "move ToolKitLoan to returned where kit_reference = kit_reference"
+  failure: "KitIncomplete: name the missing items and keep the loan open with the deposit terms shown"
+  offline: "record the return in the room, deposit settlement confirms on reconnect"
+}
+
+journey TraineeLearnsAndProves {
+  steps: [RegisterTrainee, browse_cohorts, EnrollTrainee, StartModuleProgress, view_sessions, view_progress, AppealAssessment, AcceptPlacement, LogPlacementHours, view_certificate]
+  empty: "no cohort enrolling yet: show the next cohort dates and the published curriculum, offer the waitlist"
+  error: "cohort full, module locked or assessment appealed: show the exact next step and the session that unblocks it, never a dead end"
+  offline: "show last synced sessions, progress and balance with their timestamp, queue enrolment, appeals and placement hours"
+}
+
+journey SponsorPaysAndFollows {
+  steps: [view_trainee_progress, GrantSponsorMandate, PayTrainingFee, receipt, follow_placement, RevokeSponsorMandate]
+  empty: "trainee not enrolled yet: show open cohorts with fees and dates, and how enrolment works"
+  error: "payment failed: balance unchanged, retry or pay by transfer or cash at the academy desk"
+  offline: "show the last synced progress and balance honestly, queue payment intent, never charge offline"
+}
+
+journey InstructorRunsTheRegister {
+  steps: [ScheduleSession, MarkAttendance, RecordLessonProgress, CompleteSession, PassAssessment, RequireRetry, CancelSession]
+  empty: "no sessions scheduled yet: publish the module first, then schedule the first session for the cohort"
+  error: "slot taken, register open or score below the pass mark: name the chair, trainee or skill and the next instructor action"
+  offline: "run the register in the room from the instructor device, attendance and results sync in order on reconnect"
+}
+
+journey LeadGuardsTheStandard {
+  steps: [CreateCurriculumModule, PublishCurriculumModule, StartCohort, ScheduleAssessment, ResolveAppeal, PairMentor]
+  empty: "no published modules yet: draft the first module with its rubric before any cohort starts"
+  error: "rubric incomplete, trainee not ready or appeal evidence missing: name the gap and keep the standard where it is"
+  offline: "draft modules and decisions offline, publish and resolve only on reconnect so every trainee sees the same standard"
+}
+
+journey MentorHostsPlacement {
+  steps: [view_placement_offer, StartPlacement, RecordMentorSession, review_hours, CompletePlacement, EndMentorship]
+  empty: "no trainee placed yet: show the open placement places and what a mentor shift looks like"
+  error: "trainee absent or hours outstanding: agree new shifts with the trainee and Admin, never sign hours not worked"
+  offline: "run the placement in the shop from the mentor device, hours and sessions sync on reconnect"
+}
+
+journey OwnerRunsAcademy {
+  steps: [RegisterInstructor, CreateCohort, OpenEnrollment, ApproveTrainee, RegisterShopPartner, OfferPlacement, IssueToolKit, IssueCertificate, GraduateTrainee, RefundTrainingFee]
+  empty: "no instructors or cohorts yet: register the first instructor and create the first cohort, in that order"
+  error: "duplicate code, missing sponsor or blocked refund: open the existing record and show the safe next step"
+  offline: "draft cohorts and partner shops offline, open enrolment, issue certificates and move money only on reconnect"
+}
+
+journey VisitorVerifiesCertificate {
+  steps: [browse_curriculum, enter_verification_code, view_certificate_result]
+  empty: "no code entered yet: explain where the verification code sits on the certificate"
+  error: "code not found or certificate revoked: say so plainly and show how to contact the academy, never invent a result"
+  offline: "verification needs a connection: say so honestly and offer to retry, never show a cached result as current"
+}
+
+design ChairRegisterDesign {
+  palette: "clipper-cream ground, charcoal-brown ink, one barber-pole red accent; bright training-floor daylight, ruled register lines and chair numbers instead of floating panels"
+  type: "Fraunces serif for cohort and certificate headings, plain sans register labels; five sizes maximum, chair numbers, scores and balances always tabular"
+  voice: "firm and encouraging like a good master barber; skill proven, next session and fee remaining first, never hype"
+  motion: "quick and physical; a passed assessment stamps the register line once, nothing bounces or glows"
+  background: "#FBF3E4"
+  ink: "#221610"
+  accent: "#9E2B1E"
+  font: "Fraunces, Georgia, serif"
+  skin: warm
+  components: [tabs, tooltip]
+  native_override: true
+  component_budget: 45000
+  dark: auto
+  density: comfortable
+  rtl: auto
+}
+
+surface TraineeApp {
+  journeys: [TraineeLearnsAndProves, VisitorVerifiesCertificate]
+  design: ChairRegisterDesign
+  actors: [Trainee, Visitor]
+}
+
+surface SponsorApp {
+  journeys: [SponsorPaysAndFollows]
+  design: ChairRegisterDesign
+  actors: [Sponsor]
+}
+
+surface InstructorDesk {
+  journeys: [InstructorRunsTheRegister, LeadGuardsTheStandard]
+  design: ChairRegisterDesign
+  actors: [Instructor, LeadInstructor]
+}
+
+surface MentorApp {
+  journeys: [MentorHostsPlacement]
+  design: ChairRegisterDesign
+  actors: [Mentor]
+}
+
+surface AcademyConsole {
+  journeys: [OwnerRunsAcademy]
+  design: ChairRegisterDesign
+  actors: [AcademyOwner, Admin]
+}
+
+policy Money {
+  rule: "every training fee payment and refund audited with reference and actor; charges idempotent by payment reference; refunds need Admin and return to the original method; no charge above the mandate caps or the balance still owed; tool kit deposits are recorded, never treated as fee income"
+}
+
+policy Access {
+  rule: "a Trainee sees their own progress, attendance, assessments, placement and balance; a Sponsor sees only their linked trainee; Instructor sees their cohort register; LeadInstructor guards curriculum and appeals; Mentor sees their placed trainee; Admin runs enrolment, certificates and refunds; Visitor verifies a certificate code and nothing else"
+}
+
+policy Safeguarding {
+  rule: "a trainee under eighteen is enrolled only with a named sponsor; sponsors see every fee, assessment and placement touching their trainee; no adult messages a minor trainee directly through the product; date of birth, phone and email are never public"
+}
+
+policy AssessmentIntegrity {
+  rule: "a pass stands only at or above the published pass mark with the rubric cited; the assessor is never the only instructor who taught the module; appeals get a second assessor; every correction keeps the original record visible to the LeadInstructor"
+}
+
+policy PlacementConduct {
+  rule: "placements happen only in registered partner shops under a named mentor; hours are signed only for shifts actually worked; a trainee can decline or leave a placement without losing proven modules; shop feedback never changes an assessment score"
+}
+
+consent SponsorFeeMandate {
+  actor: Sponsor
+  operations: [GrantSponsorMandate, PayTrainingFee, RevokeSponsorMandate]
+  limits: "named enrollment only, per-charge and total caps set by the sponsor in minor units, expires at cohort end, revocable anytime with immediate effect on queued charges"
+  revocable: "Sponsor can revoke in the app or at the academy desk, revocation is audited and confirmed to the sponsor"
+}
+
+consent RefundAuthority {
+  actor: Admin
+  operations: [RefundTrainingFee]
+  limits: "refunds only to the original payment method, capped at the amount actually paid for that enrollment, reason required, every refund audited"
+  revocable: "Admin authority is reviewed each cohort and can be withdrawn by the AcademyOwner"
+}
+
+consent EvidencePhotoConsent {
+  actor: Trainee
+  operations: [PassAssessment, RequireRetry]
+  limits: "assessment evidence photos of the trainee work only, kept with the assessment record, never public, never used in marketing without a separate written consent"
+  revocable: "Trainee can withdraw photo consent at any time and the photos are removed from the record, the score and rubric note remain"
+}
+
+consent PlacementSharingConsent {
+  actor: Trainee
+  operations: [OfferPlacement, AcceptPlacement]
+  limits: "trainee name, proven modules and placement hours shared with the named partner shop and mentor only, for the placement dates only"
+  revocable: "Trainee can withdraw before the placement starts and the offer is cancelled with no penalty to proven modules"
+}
+
+workflow AssessmentAppeal {
+  trigger: "a trainee appeals a practical assessment result"
+  steps: [notify_lead_instructor, ResolveAppeal, publish_corrected_progress]
+  failure: "evidence missing or second assessor unavailable: the assessment stays appealed and the trainee keeps their retry place"
+  retry: "remind the second assessor once within three days, then the LeadInstructor decides from the rubric and evidence"
+  compensation: "a wrongly recorded result is corrected through ResolveAppeal with the original record kept for audit"
+}
+
+workflow FeeInstalments {
+  trigger: "an enrollment is confirmed with a balance still owed"
+  steps: [schedule_instalment_dates, PayTrainingFee, send_receipt]
+  failure: "a charge fails inside the mandate: pause the schedule, notify sponsor and Admin, and offer manual payment; never charge beyond the mandate"
+  retry: "retry a failed charge once after three days only inside the mandate caps, then pause and ask the sponsor"
+  compensation: "refund any duplicate charge in full to the original method and keep the schedule paused until the sponsor re-authorises"
+}
+
+workflow PlacementMatching {
+  trigger: "a trainee becomes placement-ready"
+  steps: [find_open_shop_slots, OfferPlacement, AcceptPlacement, StartPlacement]
+  failure: "no partner shop has an open chair: the trainee keeps practising in the academy and stays first in line, never promised a phantom placement"
+  retry: "re-match weekly as shop slots open, trainee preference for area and mentor considered every round"
+  compensation: "a placement that collapses through no fault of the trainee returns them to the front of the matching queue with hours already logged kept"
+}
+
+workflow RegisterClose {
+  trigger: "a training session ends"
+  steps: [MarkAttendance, RecordLessonProgress, CompleteSession]
+  failure: "register still open: the session stays open and the instructor names the unmarked trainees before leaving the floor"
+  retry: "remind the instructor once the same evening, then the LeadInstructor closes the register from the room record"
+  compensation: "a wrongly marked register is corrected openly on the attendance record, progress counts are recalculated and the trainee is told"
+}
+
+budget TraineeAppBudget {
+  metric: "android install size"
+  limit: "35MB"
+}
+
+budget AcademyOperations {
+  metric: "operations per day"
+  limit: "10000"
+}
+
+budget RegisterLatency {
+  metric: "operation latency"
+  limit: "300ms"
+}
+
+logic ReadinessRule {
+  input: [lessons_attended, lessons_total, required_hours, best_score, pass_mark]
+  output: [ready_for_assessment]
+  rule: "ready only when attended lessons cover the module lessons, required hours are met, and no earlier sequence module is still unpassed without a formal waiver"
+  complexity: "O(n)"
+  contract: [deterministic, terminates, pure]
+}
+
+logic PlacementMatchingRule {
+  input: [placement_ready_trainees, open_shop_slots, trainee_area_preference, mentor_focus]
+  output: [placement_offers]
+  rule: "match placement-ready trainees to open shop chairs by area preference and mentor focus, longest-waiting trainee first, never exceed a shop placement slots"
+  complexity: "O(n^2)"
+  contract: [deterministic, terminates, pure]
+}
+
+logic FeeInstalmentRule {
+  input: [fee_due, fee_paid, cohort_end_date, mandate_caps]
+  output: [instalment_schedule]
+  rule: "split the balance into equal instalments inside the mandate caps with the remainder on the first instalment, last instalment on or before cohort end"
+  complexity: "O(n)"
+  contract: [deterministic, terminates, pure]
+}
+
+logic CertificateGradeRule {
+  input: [module_scores, pass_marks, placement_hours]
+  output: [grade]
+  rule: "grade from the average margin above pass marks across published modules, distinction and merit thresholds published before the cohort starts, placement hours never raise a grade"
+  complexity: "O(n)"
+  contract: [deterministic, terminates, pure]
+}
+
+notification SessionReminder {
+  actor: Trainee
+  channel: email
+  consent: "opted in at enrolment; sponsor consent for trainees under eighteen"
+  operation: ScheduleSession
+  subject: "Your next training session"
+  template: "Hi {full_name}, your next Crownry session is scheduled. Bring your tool kit and check the register board."
+}
+
+notification AssessmentResult {
+  actor: Trainee
+  channel: email
+  consent: "opted in at enrolment; sponsor copied for trainees under eighteen"
+  operation: PassAssessment
+  subject: "Assessment result recorded"
+  template: "Hi {full_name}, your practical assessment result is recorded. Open your progress to see the skill proven and what comes next."
+}
+
+subscription RegisterLive {
+  actor: Instructor
+  channel: register
+  empty: "no attendance marked yet for this session"
+  entity: AttendanceRecord
+  events: [created, confirmed]
+}
+
+clock AssessmentClock {
+  duration: "45m"
+  expiry: TimeUp
+}
+
+view CohortProgress {
+  entity: ModuleProgress
+  filter: "status = in_progress"
+  group_by: [curriculum_module]
+  aggregate: ["count as learners"]
+  sort: ["learners desc", "curriculum_module asc"]
+  actor: LeadInstructor
+  empty: "no trainee in progress yet: publish a module and enrol the first cohort"
+}
+
+view PlacementBoard {
+  entity: Placement
+  filter: "status = active"
+  group_by: [shop]
+  aggregate: ["count as placements"]
+  sort: ["placements desc", "shop asc"]
+  actor: Admin
+  empty: "no active placements yet: register a partner shop and match the first placement-ready trainee"
+}
+
+unknown PaymentProvider {
+  blocks: [PayTrainingFee, RefundTrainingFee]
+  question: "Paystack, Flutterwave, or bank transfer plus cash at the academy desk at launch?"
+  safe_default: bank_transfer_and_cash
+}
+
+unknown CertificateAccreditation {
+  blocks: [IssueCertificate]
+  question: "Academy-issued certificate with verification code only, or an external accreditation body stamp at launch?"
+  safe_default: academy_certificate_with_verification_code
+}
+
+unknown PlacementStipend {
+  blocks: [OfferPlacement, StartPlacement]
+  question: "Do partner shops pay trainees a stipend during placement, cover transport only, or is placement unpaid training time?"
+  safe_default: transport_covered
+}

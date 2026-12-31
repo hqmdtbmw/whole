@@ -1,0 +1,90 @@
+{
+  "activationEvents": [
+    "onLanguage:whole",
+    "onCommand:whole.restartLspServer"
+  ],
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "whole.restartLspServer",
+        "title": "Whole: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "properties": {
+        "whole.lsp.args": {
+          "default": [
+            "lsp"
+          ],
+          "description": "Arguments passed to whole.lsp.command. The server speaks LSP over stdio.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "whole.lsp.command": {
+          "default": "whole",
+          "description": "Command that starts the Whole language server. Use \"whole\" when the whole-lang package is installed (pip install -e .), or \"python3\" with whole.lsp.args set to [\"-m\", \"whole.lsp\"] when running from a checkout.",
+          "type": "string"
+        },
+        "whole.lsp.cwd": {
+          "default": "",
+          "description": "Working directory for the language server process. Empty means the first workspace folder. Set this to the whole-lang checkout when using python3 -m whole.lsp outside it.",
+          "type": "string"
+        },
+        "whole.lsp.enabled": {
+          "default": true,
+          "description": "Start the whole-lsp language server for diagnostics, hover, completion, definition, formatting and document symbols. Syntax highlighting works without it.",
+          "type": "boolean"
+        },
+        "whole.lsp.registryDir": {
+          "default": "",
+          "description": "Registry directory for expanding `use` capability modules in diagnostics, hover and definition. Empty means auto-discover (registry/ beside the file or workspace root).",
+          "type": "string"
+        }
+      },
+      "title": "Whole"
+    },
+    "grammars": [
+      {
+        "language": "whole",
+        "path": "./syntaxes/whole.tmLanguage.json",
+        "scopeName": "source.whole"
+      }
+    ],
+    "languages": [
+      {
+        "aliases": [
+          "Whole",
+          "whole"
+        ],
+        "configuration": "./language-configuration.json",
+        "extensions": [
+          ".whole"
+        ],
+        "id": "whole"
+      }
+    ]
+  },
+  "description": "Whole whole-product graph language: syntax highlighting plus diagnostics, hover, completion, go-to-definition, formatting and outline from the whole-lsp language server.",
+  "displayName": "Whole",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "keywords": [
+    "whole",
+    "whole-lang",
+    "lsp",
+    "agent"
+  ],
+  "license": "Apache-2.0",
+  "main": "./extension.js",
+  "name": "whole-lang",
+  "publisher": "whole-lang",
+  "version": "0.6.0"
+}

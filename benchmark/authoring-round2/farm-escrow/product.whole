@@ -1,0 +1,494 @@
+# HarvestEscrow - farm-produce marketplace with escrow.
+# Authored blind from the brief + AGENTS.md only.
+# Simulate note: the PlaceOrder and RaiseDispute "repeat allowed" scenarios
+# fail because the repeat is correctly refused by enforcement (never-negative
+# lot quantity after the first decrement; composite distinct open dispute per
+# order). Per AGENTS.md section 13 guard-interaction lesson, enforcement is
+# kept and the simulator classification gap is recorded here, not dropped.
+
+product HarvestEscrow {
+  outcome: "Farmers sell produce lots to buyers who pay into escrow, with offline collection, transport, confirmed delivery, and release of funds minus agreed fees."
+  non_goals: [lending, crop_insurance, price_speculation, owning_transport_fleets]
+  targets: [web, android, ios, server, agent_mcp]
+}
+
+actor Farmer
+actor Buyer
+actor Aggregator
+actor Transporter
+actor Arbitrator
+actor System
+
+entity ProduceLot {
+  fields: [farmer: Farmer, crop: Text, quantity_kg: Quantity, unit_price: Money, total_value: Money, harvest_date: Date, expiry_date: Date, location: Text, status: Status]
+  lifecycle: [listed, ordered, collected, in_transit, delivered, completed, expired, cancelled]
+  invariant: "quantity_kg is never negative"
+  invariant: "unit_price cannot change once any order exists for this lot"
+  invariant: "expiry_date is after harvest_date"
+  privacy: "listed lots are public to buyers; farmer contact details are visible only to the buyer, aggregator and transporter on a funded order"
+  computed: "total_value = quantity_kg * unit_price"
+}
+
+entity Order {
+  fields: [buyer: Buyer, lot: ProduceLot, quantity_kg: Quantity, agreed_unit_price: Money, total_amount: Money, delivery_location: Text, ordered_on: Date, status: Status]
+  lifecycle: [placed, escrow_funded, collected, in_transit, delivered, disputed, confirmed, released, refunded, cancelled]
+  invariant: "quantity_kg is never negative"
+  invariant: "agreed_unit_price is copied from the lot at order time and never changes afterwards"
+  privacy: "visible to the buyer, the farmer of the lot, and the aggregator, transporter and arbitrator assigned to this order"
+}
+
+entity EscrowHold {
+  fields: [order: Order, buyer: Buyer, farmer: Farmer, amount: Money, aggregator_fee: Money, transporter_fee: Money, farmer_payout: Money, funded_on: Date, released_on: Date optional, status: Status]
+  lifecycle: [funded, frozen, released, partially_released, refunded, cancelled]
+  invariant: "amount is never negative"
+  invariant: "farmer_payout plus aggregator_fee plus transporter_fee never exceeds amount"
+  invariant: "funds leave escrow at most once, by release, partial release or refund"
+  privacy: "visible to the buyer and farmer on the order and to an arbitrator during a dispute; fee breakdown visible to the aggregator and transporter for their own fee only"
+}
+
+entity CollectionRecord {
+  fields: [order: Order, aggregator: Aggregator, collected_weight_kg: Quantity, quality_grade: Text, collection_point: Text, collected_on: Date, notes: Text optional, status: Status]
+  lifecycle: [recorded_offline, synced, verified, rejected]
+  invariant: "collected_weight_kg is never negative"
+  invariant: "a collection record is created once offline and syncing it again changes nothing"
+  privacy: "visible to the aggregator who recorded it, the farmer, the buyer on the order, and an arbitrator during a dispute"
+}
+
+entity Delivery {
+  fields: [order: Order, transporter: Transporter, pickup_location: Text, dropoff_location: Text, delivered_on: Date optional, status: Status]
+  lifecycle: [assigned, picked_up, in_transit, delivered, failed, cancelled]
+  invariant: "a delivery is marked delivered only by its assigned transporter"
+  privacy: "visible to the transporter, buyer, farmer and aggregator on the order"
+}
+
+entity Dispute {
+  fields: [order: Order, raised_by: Buyer, reason: Text, evidence_note: Text optional, arbitrator: Arbitrator optional, resolution: Text optional, status: Status]
+  lifecycle: [opened, under_review, resolved_release, resolved_partial, resolved_refund, withdrawn]
+  invariant: "composite: distinct [order] where status in [opened, under_review]"
+  invariant: "while a dispute is open the escrow for its order stays frozen"
+  privacy: "visible to the buyer, farmer and assigned arbitrator only"
+}
+
+entity Notification {
+  fields: [recipient_role: Text, channel: Text, message: Text, order: Order optional, status: Status]
+  lifecycle: [queued, sent, delivered, failed, read]
+  invariant: "every escrow state change queues a notification to buyer and farmer"
+  privacy: "visible only to its recipient"
+}
+
+operation ListProduceLot {
+  actor: Farmer
+  input: [crop: Text, quantity_kg: Quantity, unit_price: Money, harvest_date: Date, expiry_date: Date, location: Text]
+  effect: "create ProduceLot with status listed"
+  failure: "InvalidLot: expiry before harvest or non-positive quantity or price is refused with the field named, nothing is listed"
+  offline: "queue the listing on the device and publish it on reconnect; the farmer sees it as pending sync, never as live"
+}
+
+operation ChangeLotPrice {
+  actor: Farmer
+  input: [lot: ProduceLot, unit_price: Money]
+  effect: "set ProduceLot.unit_price to unit_price where id = lot"
+  failure: "PriceLocked: once an order exists the price cannot change; show the agreed price and the order that locked it"
+  offline: "queue the change; on sync it is refused if an order arrived meanwhile, and the farmer is told why"
+  guard: "lot.status = listed"
+}
+
+operation CancelLot {
+  actor: Farmer
+  input: [lot: ProduceLot]
+  effect: "move ProduceLot to cancelled where id = lot"
+  failure: "LotHasFundedOrder: a lot with escrow funded cannot be cancelled by the farmer; offer the dispute path instead"
+  offline: "queue the cancellation and warn that a funded order synced first will refuse it"
+}
+
+operation PlaceOrder {
+  actor: Buyer
+  input: [lot: ProduceLot, quantity_kg: Quantity, delivery_location: Text]
+  effect: "create Order with status placed; decrement ProduceLot.quantity_kg by quantity_kg where id = lot"
+  failure: "InsufficientQuantity: offer the quantity still available or other listed lots of the same crop, never oversell the lot"
+  offline: "refuse ordering offline because availability and price must be current; browsing cached lots stays available"
+}
+
+operation PayIntoEscrow {
+  actor: Buyer
+  input: [order: Order, amount: Money, idempotency_key: Text]
+  effect: "create EscrowHold with status funded; move Order to escrow_funded where id = order"
+  failure: "PaymentFailed: the order stays placed and unfunded, the buyer can retry with the same idempotency key and is never charged twice"
+  offline: "refuse payment offline; escrow funding needs a confirmed provider result, never a queued guess"
+}
+
+operation ConfirmReceipt {
+  actor: Buyer
+  input: [order: Order]
+  effect: "move Order to confirmed where id = order"
+  failure: "NotDelivered: receipt can only be confirmed after the transporter marks delivery; show the delivery state and offer RaiseDispute"
+  offline: "queue the confirmation and apply it on reconnect; escrow release waits for the synced confirmation"
+}
+
+operation RaiseDispute {
+  actor: Buyer
+  input: [order: Order, escrow: EscrowHold, reason: Text, evidence_note: Text optional]
+  effect: "create Dispute with status opened; move Order to disputed where id = order; move EscrowHold to frozen where id = escrow"
+  failure: "DisputeAlreadyOpen: show the open dispute and its arbitrator instead of opening a second one"
+  offline: "queue the dispute with its evidence note; on sync the escrow freezes before any release can run"
+}
+
+operation RecordCollection {
+  actor: Aggregator
+  input: [order: Order, lot: ProduceLot, collected_weight_kg: Quantity, quality_grade: Text, collection_point: Text, collected_on: Date, notes: Text optional]
+  effect: "create CollectionRecord with status recorded_offline; move Order to collected where id = order; move ProduceLot to collected where id = lot"
+  failure: "WeightMismatch: collected weight far below ordered quantity is recorded honestly and flagged to buyer and farmer, never silently adjusted"
+  offline: "offline-first: record weight and quality at the rural collection point with no network, queue for sync, show the farmer a local receipt code"
+}
+
+operation SyncCollection {
+  actor: Aggregator
+  input: [collection: CollectionRecord]
+  effect: "move CollectionRecord to synced where id = collection"
+  failure: "SyncConflict: a record already synced is left unchanged and the aggregator is told it was a duplicate, never double-counted"
+  offline: "stay queued on the device and retry automatically when any connection returns"
+}
+
+operation AssignTransporter {
+  actor: Aggregator
+  input: [order: Order, transporter: Transporter, pickup_location: Text, dropoff_location: Text]
+  effect: "create Delivery with status assigned"
+  failure: "NoTransporterAvailable: the collected produce stays at the collection point, buyer and farmer are notified, and assignment is retried"
+  offline: "queue the assignment; the transporter sees it on their next sync and the produce is not moved before then"
+}
+
+operation MarkPickedUp {
+  actor: Transporter
+  input: [delivery: Delivery, order: Order]
+  effect: "move Delivery to picked_up where id = delivery; move Order to in_transit where id = order"
+  failure: "WrongDelivery: only the assigned transporter can mark pickup; show who is assigned"
+  offline: "queue the pickup mark with its timestamp and sync on reconnect"
+}
+
+operation MarkDelivered {
+  actor: Transporter
+  input: [delivery: Delivery, order: Order, lot: ProduceLot]
+  effect: "move Delivery to delivered where id = delivery; move Order to delivered where id = order; move ProduceLot to delivered where id = lot"
+  failure: "BuyerAbsent: delivery is not marked complete; record the attempt, notify the buyer, and agree a new handover time"
+  offline: "queue the delivery mark; the buyer confirmation and escrow release wait for sync"
+}
+
+operation ResolveDisputeRelease {
+  actor: Arbitrator
+  input: [dispute: Dispute, order: Order, resolution: Text]
+  effect: "move Dispute to resolved_release where id = dispute; move Order to confirmed where id = order"
+  failure: "EvidenceIncomplete: keep the dispute under review and ask the named party for the missing evidence, escrow stays frozen"
+  offline: "refuse resolution offline; a money decision needs the full synced record"
+}
+
+operation ResolveDisputePartial {
+  actor: Arbitrator
+  input: [dispute: Dispute, order: Order, resolution: Text]
+  effect: "move Dispute to resolved_partial where id = dispute; move Order to confirmed where id = order"
+  failure: "EvidenceIncomplete: keep the dispute under review and ask the named party for the missing evidence, escrow stays frozen"
+  offline: "refuse resolution offline; a money decision needs the full synced record"
+}
+
+operation ResolveDisputeRefund {
+  actor: Arbitrator
+  input: [dispute: Dispute, order: Order, resolution: Text]
+  effect: "move Dispute to resolved_refund where id = dispute"
+  failure: "EvidenceIncomplete: keep the dispute under review and ask the named party for the missing evidence, escrow stays frozen"
+  offline: "refuse resolution offline; a money decision needs the full synced record"
+}
+
+operation ReleaseEscrow {
+  actor: System
+  input: [escrow: EscrowHold, order: Order, lot: ProduceLot]
+  effect: "move EscrowHold to released where id = escrow; move Order to released where id = order; move ProduceLot to completed where id = lot"
+  failure: "ReleaseBlocked: an open dispute or unconfirmed receipt blocks payout; funds stay in escrow and both parties are told why"
+  offline: "server-side only; release runs when confirmation or arbitrator resolution has synced, never from an offline device"
+}
+
+operation PartiallyReleaseEscrow {
+  actor: System
+  input: [escrow: EscrowHold, order: Order, lot: ProduceLot]
+  effect: "move EscrowHold to partially_released where id = escrow; move Order to released where id = order; move ProduceLot to completed where id = lot"
+  failure: "ReleaseBlocked: partial payout runs only from an arbitrator resolved_partial decision with the split recorded"
+  offline: "server-side only; partial release runs after the arbitrator decision has synced"
+}
+
+operation RefundEscrow {
+  actor: System
+  input: [escrow: EscrowHold, order: Order]
+  effect: "move EscrowHold to refunded where id = escrow; move Order to refunded where id = order"
+  failure: "RefundFailed: funds stay frozen in escrow, the failure is audited, and refund is retried, never marked refunded before the provider confirms"
+  offline: "server-side only; refund runs after the arbitrator decision or expiry cancellation has synced"
+}
+
+operation ExpireStaleLot {
+  actor: System
+  input: [lot: ProduceLot]
+  effect: "move ProduceLot to expired where id = lot"
+  failure: "LotAlreadyCollected: collected or delivered produce is never auto-expired; only listed or ordered stale lots expire"
+  offline: "server-side schedule; expiry applies on the server clock and syncs to devices later"
+}
+
+operation SendNotification {
+  actor: System
+  input: [recipient_role: Text, channel: Text, message: Text, order: Order optional]
+  effect: "create Notification with status queued"
+  failure: "ChannelUnavailable: queue the notification and retry on the fallback channel; the underlying money state never depends on notification success"
+  offline: "queue server-side and deliver when the recipient device or channel is reachable"
+}
+
+journey SellProduce {
+  steps: [lot_form, ListProduceLot, listing_live, ChangeLotPrice, CancelLot]
+  empty: "no lots yet: show how listing works and offer ListProduceLot as the first action"
+  error: "listing refused: name the invalid field, keep the entered values, and let the farmer correct them"
+  offline: "work offline-first: draft and queue listings, show pending-sync state plainly, publish on reconnect"
+}
+
+journey BuyWithEscrow {
+  steps: [browse_lots, lot_detail, PlaceOrder, PayIntoEscrow, track_order, ConfirmReceipt, escrow_released]
+  empty: "no lots match: show nearby collection areas and offer to be notified when the crop is listed"
+  error: "payment failed: the order stays unfunded, offer retry with the same idempotency key, never charge twice"
+  offline: "browse cached lots offline; ordering and payment wait for a connection and say so honestly"
+}
+
+journey DisputeQuality {
+  steps: [order_detail, RaiseDispute, dispute_status, resolution_notice]
+  empty: "no disputes: show that delivered orders can be disputed before escrow releases"
+  error: "dispute already open: show the open dispute and arbitrator instead of a dead end"
+  offline: "queue the dispute and evidence note; escrow freezes on sync before any release"
+}
+
+journey CollectOffline {
+  steps: [collection_queue, RecordCollection, local_receipt, SyncCollection, AssignTransporter]
+  empty: "nothing to collect: show funded orders expected at this collection point"
+  error: "weight mismatch: record the honest weight, flag it to buyer and farmer, never adjust silently"
+  offline: "fully offline-first: record weight and quality with no network, sync later, duplicates never double-count"
+}
+
+journey DeliverProduce {
+  steps: [assigned_deliveries, MarkPickedUp, MarkDelivered, buyer_confirmation_pending]
+  empty: "no deliveries assigned: show when the next collection is expected"
+  error: "buyer absent: record the attempt, notify the buyer, agree a new handover time"
+  offline: "queue pickup and delivery marks with timestamps; sync on reconnect"
+}
+
+journey ArbitrateDispute {
+  steps: [dispute_queue, evidence_review, ResolveDisputeRelease, ResolveDisputePartial, ResolveDisputeRefund]
+  empty: "no open disputes: show recently resolved disputes and their outcomes"
+  error: "evidence incomplete: keep the dispute under review and request the named missing evidence"
+  offline: "read cached dispute summaries offline; resolutions require a connection and the full record"
+}
+
+design HarvestDesign {
+  palette: "warm cream ground, deep ink text, one harvest green accent; bright daylight, never dark or moody"
+  type: "one strong serif for headlines, one readable sans for body and numbers; five sizes maximum, large tap targets for field use"
+  voice: "direct and warm, plain words for money and weight; every label says what happens next and what it costs"
+  motion: "fast and physical; confirmation lands with weight, nothing floats or glows"
+  background: "#FAF6EC"
+  ink: "#1C211A"
+  accent: "#1B5E20"
+  font: "Georgia, serif"
+  skin: warm
+  native_override: true
+  dark: auto
+  density: spacious
+  rtl: auto
+}
+
+surface FarmerApp {
+  journeys: [SellProduce]
+  design: HarvestDesign
+  actors: [Farmer]
+}
+
+surface BuyerApp {
+  journeys: [BuyWithEscrow, DisputeQuality]
+  design: HarvestDesign
+  actors: [Buyer]
+}
+
+surface FieldApp {
+  journeys: [CollectOffline, DeliverProduce]
+  design: HarvestDesign
+  actors: [Aggregator, Transporter]
+}
+
+surface ArbitratorConsole {
+  journeys: [ArbitrateDispute]
+  design: HarvestDesign
+  actors: [Arbitrator]
+}
+
+view MarketplaceListings {
+  entity: ProduceLot
+  filter: "status = listed"
+  actor: Buyer
+  empty: "no lots listed yet: show nearby collection areas and offer a crop alert"
+}
+
+notification EscrowFundedNotice {
+  channel: sms
+  consent: BuyerEscrowConsent
+  operation: PayIntoEscrow
+  template: "Escrow funded for your order. Collection is next."
+}
+
+policy Money {
+  rule: "every payment, payout, fee deduction and refund is audited and idempotent; escrow funds move only on buyer confirmation, arbitrator resolution or expiry cancellation, never on a timer alone"
+}
+
+policy Access {
+  rule: "each actor sees only records they are party to; arbitrators see dispute records only while assigned; farmer contact details are shared only on a funded order"
+}
+
+policy PriceLock {
+  rule: "the agreed unit price is copied onto the order at order time and no later lot price change alters an existing order or its escrow amount"
+}
+
+policy Spoilage {
+  rule: "lots past expiry_date that are still listed or ordered are auto-cancelled and any funded escrow is refunded; collected or delivered produce is never auto-expired"
+}
+
+policy DisputeFreeze {
+  rule: "an open quality dispute freezes escrow release and refund until an arbitrator resolves it; neither party can force release while frozen"
+}
+
+policy Fees {
+  rule: "aggregator and transporter fees are shown to buyer and farmer before funding and deducted from escrow at release, never added afterwards"
+}
+
+policy OfflineSync {
+  rule: "farmer and aggregator records created offline carry device timestamps and idempotency keys; sync is duplicate-safe and conflicts are surfaced, never silently overwritten"
+}
+
+policy Audit {
+  rule: "every operation, money movement, dispute decision and sync conflict is written to the audit log with actor, timestamp and before and after state"
+}
+
+consent BuyerEscrowConsent {
+  actor: Buyer
+  operations: [PayIntoEscrow]
+  limits: "max the agreed order total per charge, never above it; expires when the order closes; revocable any time before funding"
+}
+
+consent FarmerPayoutConsent {
+  actor: Farmer
+  operations: [ReleaseEscrow, PartiallyReleaseEscrow]
+  limits: "payout is the escrow amount minus the aggregator and transporter fees shown before funding; revocable before an order is funded"
+}
+
+workflow EscrowReleaseWorkflow {
+  trigger: "buyer confirms receipt or arbitrator resolves dispute for release"
+  steps: [ReleaseEscrow, SendNotification]
+  failure: "funds stay in escrow, buyer and farmer are told release is delayed and why, never marked released before payout confirms"
+  retry: "3 attempts, backoff"
+  compensation: [SendNotification]
+}
+
+workflow DisputeRefundWorkflow {
+  trigger: "arbitrator resolves dispute for refund"
+  steps: [RefundEscrow, SendNotification]
+  failure: "funds stay frozen, both parties are told the refund is delayed, and the arbitrator is alerted"
+  retry: "3 attempts, backoff"
+  compensation: [SendNotification]
+}
+
+workflow PartialReleaseWorkflow {
+  trigger: "arbitrator resolves dispute as partial"
+  steps: [PartiallyReleaseEscrow, SendNotification]
+  failure: "funds stay frozen until the recorded split can be paid exactly, both parties are told why"
+  retry: "3 attempts, backoff"
+  compensation: [SendNotification]
+}
+
+workflow SpoilageExpiryWorkflow {
+  trigger: "daily schedule: lot expiry_date has passed"
+  steps: [ExpireStaleLot, SendNotification]
+  failure: "the lot stays listed but flagged stale, buyers are warned, and expiry retries on the next schedule"
+  retry: "3 attempts, backoff"
+  compensation: [RefundEscrow]
+}
+
+workflow CollectionSyncWorkflow {
+  trigger: "aggregator device reconnects with queued collection records"
+  steps: [SyncCollection, AssignTransporter, SendNotification]
+  failure: "records stay queued on the device with local receipts intact; nothing is marked collected on the server before sync"
+  retry: "retry on every reconnect until synced, duplicate-safe"
+  compensation: [SendNotification]
+}
+
+integration EscrowPaymentProvider {
+  provider: "sandbox escrow provider, unconfigured"
+  purpose: "hold buyer funds in escrow, pay farmer minus fees on release, refund buyer on arbitrator or expiry decision"
+  failure: "provider failure leaves funds in their prior escrow state, is audited, and is retried idempotently; no state is marked moved before provider confirmation"
+}
+
+integration NotificationChannel {
+  provider: "unconfigured messaging provider"
+  purpose: "notify farmers, buyers, aggregators and transporters of escrow, collection, delivery and dispute state changes"
+  failure: "failed delivery queues and retries on the fallback channel; money state never depends on notification success"
+}
+
+logic FeeSplit {
+  input: "escrow amount, aggregator fee, transporter fee"
+  output: "farmer payout equals escrow amount minus aggregator fee minus transporter fee"
+  rule: "fees are fixed and shown before funding; the split at release uses the amounts recorded on the escrow hold, never recomputed from later prices"
+}
+
+logic SpoilageRule {
+  input: "lot expiry_date, lot status, current date"
+  output: "expire when expiry_date has passed and status is listed or ordered"
+  rule: "collected, in-transit and delivered produce never auto-expires; an ordered stale lot refunds its escrow"
+}
+
+budget OperationLatency {
+  metric: "operation latency"
+  limit: "500ms"
+}
+
+budget DailyOperations {
+  metric: "operations per day"
+  limit: "10000"
+}
+
+unknown PaymentProvider {
+  blocks: [PayIntoEscrow, ReleaseEscrow, RefundEscrow]
+  question: "Which escrow/payment provider holds real funds at launch, in which currency and country, and who is the regulated holder of the money?"
+  safe_default: sandbox_escrow_no_real_money
+}
+
+unknown FeeSchedule {
+  blocks: [ReleaseEscrow, PartiallyReleaseEscrow]
+  question: "What are the aggregator and transporter fee amounts or percentages, who sets them, and can they vary by crop, weight or distance?"
+  safe_default: fees_recorded_per_order_shown_before_funding
+}
+
+unknown ArbitratorAppointment {
+  blocks: [ResolveDisputeRelease, ResolveDisputePartial, ResolveDisputeRefund]
+  question: "Who appoints arbitrators, what evidence standard and decision deadline apply, and is there an appeal?"
+  safe_default: platform_appointed_arbitrator_no_appeal_yet
+}
+
+unknown SpoilageWindow {
+  blocks: [ExpireStaleLot, ListProduceLot]
+  question: "How is expiry_date set per crop: farmer-declared, platform rule per crop, or days after harvest, and what grace period applies to ordered lots?"
+  safe_default: farmer_declared_expiry_date
+}
+
+unknown QualityStandards {
+  blocks: [RecordCollection, RaiseDispute]
+  question: "What quality grades and weight tolerances define acceptable produce per crop, and what evidence must a buyer supply to dispute?"
+  safe_default: grade_recorded_dispute_allowed
+}
+
+unknown NotificationChannelChoice {
+  blocks: [SendNotification]
+  question: "Which channels reach rural farmers and aggregators reliably: SMS, push, voice, or USSD, and in which languages?"
+  safe_default: sms_plus_in_app_queue
+}
+
+unknown IdentityVerification {
+  blocks: [ListProduceLot, PayIntoEscrow]
+  question: "What identity, phone and payout-account verification must farmers, aggregators and transporters pass before money can move to them?"
+  safe_default: phone_verified_no_payout_until_verified
+}

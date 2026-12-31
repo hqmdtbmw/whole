@@ -1,0 +1,27 @@
+# Booking capability, extracted from examples/barbershop.whole.
+# Host must declare: actor Customer, actor Barber.
+
+entity Booking {
+  fields: [customer, barber, service, slot, price, status]
+  lifecycle: [requested, confirmed, completed, cancelled, no_show]
+  invariant: "no two confirmed bookings overlap for one barber"
+  invariant: "price is locked at confirmation"
+  privacy: "visible to the customer and the assigned barber"
+}
+
+operation BookHaircut {
+  actor: Customer
+  input: [barber, service, slot]
+  requires: "slot is free"
+  effect: "create Booking with status confirmed"
+  failure: "SlotTaken: offer nearest free slots, never double-book"
+  offline: "queue on device and reconcile, earliest confirmation wins"
+}
+
+operation CancelBooking {
+  actor: Customer
+  input: [booking]
+  effect: "move Booking to cancelled and free the slot"
+  failure: "AlreadyCompleted: explain and offer to book again"
+  offline: "queue cancellation, apply on reconnect"
+}

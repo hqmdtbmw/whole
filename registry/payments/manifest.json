@@ -1,0 +1,59 @@
+{
+  "author": "Whole contributors",
+  "contracts": {
+    "provides": {
+      "consents": [
+        "PayConsent"
+      ],
+      "entities": [
+        "Payment"
+      ],
+      "operations": [
+        "Pay"
+      ],
+      "policies": [
+        "Money"
+      ]
+    },
+    "requires": {
+      "actors": [
+        "Customer"
+      ]
+    }
+  },
+  "dependencies": [],
+  "description": "Audited idempotent payment: Payment entity, Pay operation, Money policy and PayConsent, extracted and generalised from the barbershop example.",
+  "evidence": {
+    "checker": {
+      "codes": [],
+      "errors": 0,
+      "warnings": 0
+    },
+    "host": "registry-host/1",
+    "simulator": {
+      "passed": 8,
+      "total": 8
+    }
+  },
+  "files": [
+    {
+      "bytes": 477,
+      "path": "README.md",
+      "sha256": "f8444002b80a05d164793e13c7bb2f5ed8b3c77f25ab9490177bb41f0892cd4d"
+    },
+    {
+      "bytes": 1123,
+      "path": "fragment.whole",
+      "sha256": "532d20be4cfa599a8bd6d41a7360e35bf4e62ff5f4d8fc387de2af396a98f909"
+    }
+  ],
+  "license": "Apache-2.0",
+  "name": "payments",
+  "provenance": {
+    "algorithm": "sha256",
+    "content_hash": "bd1236699b2593943334f7996302798eaee1de971e3500bd68623a590ee7a9c4",
+    "covers": "fragment.whole bytes + NUL + canonical JSON of manifest without provenance"
+  },
+  "schema": "whole-capability/1",
+  "version": "1.0.0"
+}

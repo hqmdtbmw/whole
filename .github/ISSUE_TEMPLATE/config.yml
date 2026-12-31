@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability (private)
+    url: https://github.com/hqmdtbmw/whole/security/advisories/new
+    about: Do not file security issues publicly. Use GitHub private vulnerability reporting; see SECURITY.md.
+  - name: Language change proposal (RFC)
+    url: https://github.com/hqmdtbmw/whole/blob/main/GOVERNANCE.md
+    about: New constructs, checker rules, or generated-output changes need an RFC first. See GOVERNANCE.md.
+  - name: Authoring help for agents and humans
+    url: https://github.com/hqmdtbmw/whole/blob/main/AGENTS.md
+    about: Read AGENTS.md and docs/TUTORIAL.md first; most refusals include the exact repair.

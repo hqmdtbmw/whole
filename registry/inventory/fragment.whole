@@ -1,0 +1,66 @@
+# Inventory capability, extracted from examples/inventory.whole
+# (CornerShop): catalogue, stock decrement with an oversell guard,
+# and archiving. Taking money is deliberately not in this fragment;
+# pair with `use payments` (its Pay operation and Money policy).
+# Host must declare: actor Owner, actor Cashier.
+
+entity Product {
+  fields: [sku: Text unique, name: Text, price: Money, stock: Quantity, status: Status]
+  lifecycle: [active, low_stock, out_of_stock, archived]
+  invariant: "sku is unique across the catalogue"
+  invariant: "stock never goes below zero"
+  privacy: "visible to Owner and Cashier; customers see name and price only"
+}
+
+entity Order {
+  fields: [customer: Text, product: Product, quantity: Quantity, total: Money, status: Status]
+  lifecycle: [placed, paid, fulfilled, cancelled]
+  invariant: "total is locked when the order is placed"
+  privacy: "visible to the customer, the Cashier who sold it, and the Owner"
+}
+
+operation AddProduct {
+  actor: Owner
+  input: [sku: Text, name: Text, price: Money, stock: Quantity]
+  effect: "create Product with status active"
+  failure: "DuplicateSku: a product with that sku already exists, edit it instead"
+  offline: "queue on device and reconcile, earliest entry wins"
+}
+
+operation SellItem {
+  actor: Cashier
+  input: [product: Product, quantity: Quantity, customer: Text]
+  requires: "stock covers the quantity"
+  effect: "create Order with status placed; decrement Product.stock by quantity"
+  failure: "OutOfStock: offer what is on the shelf, never sell air"
+  offline: "sell now, reconcile stock on reconnect"
+}
+
+operation ArchiveProduct {
+  actor: Owner
+  input: [product]
+  effect: "move Product to archived"
+  failure: "StillSelling: fulfil or cancel open orders first"
+  offline: "queue the archive, apply on reconnect"
+}
+
+consent AgentRestock {
+  actor: Owner
+  operations: [AddProduct]
+  limits: "restock known skus only, weekly total capped by MonthlyStock, revocable anytime"
+  revocable: "Owner can revoke at any time, revocation is audited"
+}
+
+workflow WeeklyCount {
+  cadence: "every Monday morning"
+  steps: [count_shelves, compare_stock, owner_approves_adjustments]
+  failure: "count mismatch is flagged to Owner, stock is never silently adjusted"
+  retry: "recount the flagged shelf once before escalating"
+  compensation: "approved adjustments are audited and reversible by Owner"
+}
+
+budget MonthlyStock {
+  metric: "stock purchases per month"
+  limit: "500000 NGN per month unless Owner raises it"
+  currency: "NGN"
+}

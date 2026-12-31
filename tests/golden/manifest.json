@@ -1,0 +1,120 @@
+{
+  "algorithm": "sha256",
+  "examples": {
+    "barbershop": {
+      "manifests": {
+        "bytes": 5313,
+        "sha256": "d99a7a145d2408698beafb18f98f722d2ba32f51a0ba3337cdfdae45adc25dfb"
+      },
+      "node_count": 15,
+      "source": "examples/barbershop.whole",
+      "source_bytes": 3263,
+      "source_sha256": "a866c4722ce7bf580851c4074bb801e2f0f950a5fb7f82489cd2ddb1f12a1e52",
+      "web_app": {
+        "bytes": 113894,
+        "sha256": "d123131fb78bb0238633ff1a31a1be6356a42d60881ab2bcd995880cb180ade1"
+      }
+    },
+    "clinic": {
+      "manifests": {
+        "bytes": 7733,
+        "sha256": "15f553a176163d8b5cd15319129f00be02acdde6627726af941613cafc9e112c"
+      },
+      "node_count": 18,
+      "source": "examples/clinic.whole",
+      "source_bytes": 4263,
+      "source_sha256": "0b96a1487399a2917ad37f1e800cf71acadf8681874b7427cd5f86c7fb1cea34",
+      "web_app": {
+        "bytes": 126732,
+        "sha256": "5fc224069b624e5decdbacaa98a4a3104bd8cb1fb7c9ccfb3159c2c4a55a8b03"
+      }
+    },
+    "crownry": {
+      "manifests": {
+        "bytes": 138171,
+        "sha256": "e0204cf27ae60f8b83b38bebc13dee9a5e7c9c45b9303b4d13c73c8082b5317f"
+      },
+      "node_count": 106,
+      "source": "examples/crownry.whole",
+      "source_bytes": 48092,
+      "source_sha256": "3c49316e0cb7cc5973979780e01cb9b19094f1a3b53d47305a7981912abf6f86",
+      "web_app": {
+        "bytes": 369225,
+        "sha256": "ed8e929d5349e76e46d69ab611f2132b3ac66130ed67c741bd1ff4f587396009"
+      }
+    },
+    "inventory": {
+      "manifests": {
+        "bytes": 7649,
+        "sha256": "d123cc478b96c87320e4616543e39d4123113d6f36613c0926466250de5e3f8c"
+      },
+      "node_count": 19,
+      "source": "examples/inventory.whole",
+      "source_bytes": 4403,
+      "source_sha256": "3a15740b321fd12d89dd5629dda36f46903fa971e5ad009873d341adb670cf48",
+      "web_app": {
+        "bytes": 110017,
+        "sha256": "41bbe6b588a9f4043dacec72ace2d0fcb329dc9f31a810ca1c8e678e323ff4f9"
+      }
+    },
+    "logistics": {
+      "manifests": {
+        "bytes": 26086,
+        "sha256": "45301c0cfc9f8b81aa5b14d13369d8124aaaa10bab18b958fc13cc6d4a8fcf0b"
+      },
+      "node_count": 35,
+      "source": "examples/logistics.whole",
+      "source_bytes": 11403,
+      "source_sha256": "8e9f940e0b1822d845a6a3e107540abd156d657cfaf53aa40066b56c84b900cb",
+      "web_app": {
+        "bytes": 155767,
+        "sha256": "127cf0fd79776ef16b43ad1b836a69eb8fa5fdaabc597e8fb8dfd53b1b759934"
+      }
+    },
+    "lvnchess": {
+      "manifests": {
+        "bytes": 77610,
+        "sha256": "9f0a2cd9aed0f1f772f8b170478b075aa44f51d278ee4cc6e7329217b76093f7"
+      },
+      "node_count": 77,
+      "source": "examples/lvnchess.whole",
+      "source_bytes": 29216,
+      "source_sha256": "5c6e1eebc8c277ba1de163ed144e98b06d395d4ad212222664df8813d14b9790",
+      "web_app": {
+        "bytes": 262087,
+        "sha256": "e017f0258bd570b7f978042b6690fff0cc09943ef81454ca236537742c0526dc"
+      }
+    },
+    "school-fees": {
+      "manifests": {
+        "bytes": 19475,
+        "sha256": "2cb1d5fd0785780dcb403befaf9f64cfaf9c66a44bea0396183002f9faf19c7a"
+      },
+      "node_count": 34,
+      "source": "examples/school-fees.whole",
+      "source_bytes": 11096,
+      "source_sha256": "8a53b31a027deb5348d7c872cc7bfba3ce8ffd8ac31cad169ddc77b06ea51b3a",
+      "web_app": {
+        "bytes": 151128,
+        "sha256": "48b14ac22692de58d9c775ac8833cc824ff033e9b0d19311a2f941c9e745d173"
+      }
+    },
+    "tinyos": {
+      "manifests": {
+        "bytes": 17407,
+        "sha256": "1519cc40a47aefbb6ef02cf714e68569bbd946a7439715df6d314db92bfd12a1"
+      },
+      "node_count": 34,
+      "source": "examples/tinyos.whole",
+      "source_bytes": 10869,
+      "source_sha256": "f414f73ca19c73ea5bbb50d59eb766d410655647d3ca827210b0768d0f12c61b",
+      "web_app": {
+        "bytes": 122164,
+        "sha256": "cc9a99f99eba150b1f7c819c613b5138f9b63cb8f33e65d5c74dded964a3ac81"
+      }
+    }
+  },
+  "generated_by": "tests/golden/regenerate.py",
+  "regenerate": "python3 tests/golden/regenerate.py",
+  "schema_version": "1.0"
+}

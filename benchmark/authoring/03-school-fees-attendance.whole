@@ -1,0 +1,554 @@
+# SchoolDesk - fees and attendance for one small school.
+# Offline decision, stated in the product: attendance and payments are
+# recorded on the device with an idempotency key and a provisional receipt,
+# then reconciled on reconnect. Nothing is refused for lack of network
+# except sharing a child record externally, which pauses until consent
+# state can be confirmed.
+
+product SchoolDesk {
+  outcome: "Guardians pay school fees in instalments and always see an honest balance, teachers mark attendance once per pupil per day, and the bursar and head teacher run the term from one auditable place, online or offline."
+  non_goals: [online_learning, exam_grading, multi_campus_trusts, native_mobile_apps]
+  targets: [web, agent_mcp]
+}
+
+actor Guardian
+actor Teacher
+actor Bursar
+actor HeadTeacher
+
+entity GuardianProfile {
+  fields: [full_name: Text required, phone: Phone unique required, email: Email optional, status: Status]
+  lifecycle: [registered, active, suspended, archived]
+  invariant: "phone is unique for one guardian profile"
+  privacy: "visible to the guardian themself, the bursar and the head teacher; never to other guardians or teachers"
+}
+
+entity SchoolClass {
+  fields: [name: Text required, teacher: Teacher required, academic_year: Text required, class_key: Text unique required, status: Status]
+  lifecycle: [planned, active, closed]
+  invariant: "class_key is unique"
+  privacy: "class name visible to its teacher, its guardians, the bursar and the head teacher; the pupil list only to its teacher, the bursar and the head teacher"
+}
+
+entity Term {
+  fields: [name: Text unique required, starts_on: Date required, ends_on: Date required, status: Status]
+  lifecycle: [planned, open, closing, closed]
+  invariant: "ends_on is after starts_on and only one term is open at a time"
+  privacy: "visible to guardians, teachers, the bursar and the head teacher"
+}
+
+entity FeeSchedule {
+  fields: [term: Term required, school_class: SchoolClass required, total_fee: Money required, instalment_count: Quantity required, schedule_key: Text unique required, status: Status]
+  lifecycle: [draft, published, superseded, closed]
+  invariant: "total_fee is never negative"
+  invariant: "schedule_key is unique"
+  privacy: "visible to guardians of pupils in the class, the bursar and the head teacher"
+}
+
+entity Pupil {
+  fields: [full_name: Text required, guardian: GuardianProfile required, school_class: SchoolClass required, enrolled_on: Date required, photo: Url optional, status: Status]
+  lifecycle: [enrolled, active, suspended, graduated, withdrawn]
+  invariant: "every pupil has exactly one guardian and exactly one school_class"
+  privacy: "visible only to the pupil own guardian, the teacher of the pupil school_class, the bursar and the head teacher; photo shared beyond the school only under a granted consent"
+}
+
+entity PupilFeeAccount {
+  fields: [pupil: Pupil required, fee_schedule: FeeSchedule required, total_fee: Money required, amount_covered: Money required, account_key: Text unique required, status: Status]
+  lifecycle: [open, part_paid, settled, closed]
+  invariant: "amount_covered is never negative"
+  invariant: "amount_covered never exceeds total_fee, so the derived balance is never below zero"
+  invariant: "account_key is unique"
+  privacy: "visible only to the pupil own guardian, the bursar and the head teacher; never to teachers or other guardians"
+}
+
+entity Payment {
+  fields: [account: PupilFeeAccount required, amount: Money required, method: Text required, idempotency_key: Text unique required, received_by: Text required, received_at: Time required, status: Status]
+  lifecycle: [recorded, reconciled, voided]
+  invariant: "idempotency_key is unique so a retried or duplicated payment never counts twice"
+  invariant: "amount is never negative"
+  privacy: "visible only to the pupil own guardian, the bursar and the head teacher"
+}
+
+entity Receipt {
+  fields: [payment: Payment required, receipt_number: Text unique required, issued_at: Time required, status: Status]
+  lifecycle: [issued, voided]
+  invariant: "receipt_number is unique"
+  privacy: "visible only to the pupil own guardian, the bursar and the head teacher"
+}
+
+entity FeeAdjustment {
+  fields: [account: PupilFeeAccount required, kind: Text required, amount: Money required, reason: Text required, requested_by: Text required, approved_by: Text optional, status: Status]
+  lifecycle: [requested, approved, applied, rejected]
+  invariant: "amount is never negative"
+  invariant: "no adjustment is applied without a reason and an approved_by head teacher"
+  privacy: "visible only to the pupil own guardian, the bursar and the head teacher"
+}
+
+entity AttendanceRecord {
+  fields: [pupil: Pupil required, school_class: SchoolClass required, school_day: Date required, mark: Text required, marked_by: Teacher required, register_key: Text unique required, status: Status]
+  lifecycle: [marked, corrected, flagged]
+  invariant: "register_key is unique"
+  privacy: "visible only to the pupil own guardian, the teacher of the pupil school_class, the bursar and the head teacher"
+}
+
+entity AttendanceCorrection {
+  fields: [attendance_record: AttendanceRecord required, previous_mark: Text required, corrected_mark: Text required, reason: Text required, corrected_by: Teacher required, status: Status]
+  lifecycle: [recorded, reviewed]
+  invariant: "every correction keeps the previous_mark, the corrected_mark and a reason; the original mark is never silently edited"
+  privacy: "visible only to the pupil own guardian, the teacher of the pupil school_class and the head teacher"
+}
+
+entity AbsenceFlag {
+  fields: [pupil: Pupil required, absence_count: Quantity required, flagged_to: HeadTeacher required, status: Status]
+  lifecycle: [raised, acknowledged, resolved]
+  invariant: "absence_count is never negative and a flag is raised at three absences in a rolling fourteen days"
+  privacy: "visible only to the head teacher, the teacher of the pupil school_class and the pupil own guardian"
+}
+
+entity ConsentGrant {
+  fields: [guardian: GuardianProfile required, pupil: Pupil required, recipient: Text required, purpose: Text required, scope: Text required, expires_on: Date required, status: Status]
+  lifecycle: [granted, revoked, expired]
+  invariant: "sharing stops when status is revoked or expired, and scope always names one recipient and one purpose"
+  privacy: "visible only to the granting guardian, the bursar and the head teacher"
+}
+
+entity SharingRecord {
+  fields: [pupil: Pupil required, consent: ConsentGrant required, recipient: Text required, shared_by: Text required, shared_at: Time required, status: Status]
+  lifecycle: [shared, stopped, expired]
+  invariant: "no sharing record is active without a granted consent for the same pupil and recipient"
+  privacy: "visible only to the pupil own guardian, the bursar and the head teacher"
+}
+
+entity AuditEntry {
+  fields: [actor_name: Text required, action: Text required, amount: Money optional, reason: Text optional, recorded_at: Time required, status: Status]
+  lifecycle: [recorded, reviewed]
+  invariant: "audit entries are append only and are never edited or deleted"
+  privacy: "visible only to the bursar and the head teacher, except a guardian sees audit entries for their own child payments and adjustments"
+}
+
+entity Reconciliation {
+  fields: [term: Term required, receipts_total: Money required, payments_total: Money required, difference: Money required, status: Status]
+  lifecycle: [started, balanced, discrepancy, closed]
+  invariant: "receipts_total equals payments_total when status is balanced, and any difference is shown, never hidden"
+  privacy: "visible only to the bursar and the head teacher"
+}
+
+operation RegisterGuardian {
+  actor: Bursar
+  input: [full_name: Text, phone: Phone, email: Email]
+  effect: "create GuardianProfile with status registered"
+  failure: "DuplicatePhone: show the existing guardian profile and offer to enrol a sibling under it instead of creating a second profile"
+  offline: "queue the registration on the device and confirm on reconnect; enrolment can continue provisionally"
+}
+
+operation CreateClass {
+  actor: HeadTeacher
+  input: [name: Text, teacher: Teacher, academic_year: Text, class_key: Text]
+  effect: "create SchoolClass with status planned"
+  failure: "DuplicateClassName: show the existing class for that academic year and offer to open it instead"
+  offline: "refuse honestly with a next step: class setup needs the school record, retry when back online; attendance and payments keep working offline"
+}
+
+operation PublishFeeSchedule {
+  actor: Bursar
+  input: [term: Term, school_class: SchoolClass, total_fee: Money, instalment_count: Quantity, schedule_key: Text]
+  effect: "create FeeSchedule with status published"
+  failure: "ScheduleAlreadyPublished: show the published schedule and offer to supersede it explicitly, never edit fees pupils already owe silently"
+  offline: "refuse honestly with a next step: publishing fees needs the school record, retry when back online; existing balances stay visible from cache"
+}
+
+operation EnrolPupil {
+  actor: Bursar
+  input: [full_name: Text, guardian: GuardianProfile, school_class: SchoolClass, enrolled_on: Date]
+  effect: "create Pupil with status enrolled"
+  failure: "ClassFullOrClosed: show why enrolment was refused and offer another active class or the waiting list, never enrol into a closed class"
+  offline: "queue the enrolment on the device with a provisional pupil record and reconcile on reconnect without duplicating the pupil"
+}
+
+operation OpenFeeAccount {
+  actor: Bursar
+  input: [pupil: Pupil, fee_schedule: FeeSchedule, total_fee: Money, amount_covered: Money, account_key: Text]
+  effect: "create PupilFeeAccount with status open"
+  failure: "AccountAlreadyOpen: show the existing open account and its balance instead of opening a second account for the same schedule"
+  offline: "queue the account opening with the enrolment and reconcile on reconnect; no payment is taken against a provisional account until it confirms"
+}
+
+operation PayFeeInstalment {
+  actor: Guardian
+  input: [account: PupilFeeAccount, amount: Money, idempotency_key: Text]
+  requires: [guardian_owns_account, amount_above_zero, amount_not_above_balance, idempotency_key_unused_or_same_payment]
+  effect: "create Payment with status recorded; increment PupilFeeAccount.amount_covered by amount where id = account"
+  failure: "PaymentFailedOrDuplicate: if the idempotency key was already recorded, show the original receipt and count nothing twice; if the amount exceeds the balance, show the honest balance and offer to pay exactly that; if the channel fails, keep the balance unchanged and offer retry or paying cash at the bursar desk"
+  offline: "record the payment on the device with its idempotency key, issue a provisional receipt, show the balance as pending reconciliation, and reconcile on reconnect without double-counting"
+}
+
+operation RecordCashPayment {
+  actor: Bursar
+  input: [amount: Money, pupil_fee_account: PupilFeeAccount, method: Text, cash_idempotency_key: Text]
+  requires: [method_is_cash, amount_above_zero, amount_not_above_balance, cash_key_unused_or_same]
+  effect: "create Payment with status recorded; increment PupilFeeAccount.amount_covered by amount where id = pupil_fee_account"
+  failure: "DuplicateOrOverpayment: if the idempotency key was already recorded, show the original receipt and count nothing twice; if the amount exceeds the balance, refuse the excess and offer to record exactly the balance or return the difference as change"
+  offline: "record the cash payment on the device with its idempotency key, issue a provisional paper-matching receipt number, and reconcile on reconnect without double-counting"
+}
+
+operation IssueReceipt {
+  actor: Bursar
+  input: [payment: Payment, receipt_number: Text]
+  requires: [no_issued_receipt_for_payment]
+  effect: "create Receipt with status issued"
+  failure: "ReceiptAlreadyIssued: show the original receipt for that payment instead of issuing a second one"
+  offline: "issue a provisional receipt from the device sequence and confirm the final receipt number on reconnect, keeping the same payment reference"
+}
+
+operation ViewBalance {
+  actor: Guardian
+  input: [account: PupilFeeAccount]
+  requires: [guardian_owns_account]
+  effect: "show the account balance, total fee, amount covered, every payment, waiver, refund and receipt for the guardian own child only"
+  failure: "NotYourChild: refuse without revealing whether another child exists, and offer the guardian own children list"
+  offline: "show the last reconciled balance from cache, labelled with when it was last confirmed, plus any pending offline payments"
+}
+
+operation ViewClassList {
+  actor: Teacher
+  input: [school_class: SchoolClass]
+  requires: [teacher_owns_class]
+  effect: "show the pupil list for the teacher own class only, with today attendance state per pupil"
+  failure: "NotYourClass: refuse without revealing another class list, and offer the teacher own class"
+  offline: "show the cached class list from the last sync, labelled as cached, so the register can still be marked at the door"
+}
+
+operation MarkAttendance {
+  actor: Teacher
+  input: [pupil: Pupil, school_class: SchoolClass, school_day: Date, mark: Text, register_key: Text]
+  requires: [teacher_owns_class, pupil_in_class, register_key_equals_pupil_and_school_day, no_existing_mark_for_pupil_and_day]
+  effect: "create AttendanceRecord with status marked"
+  failure: "AlreadyMarked: show the existing mark for that pupil and day and offer a recorded correction with a reason, never a second mark and never a silent edit"
+  offline: "record the mark on the device for that pupil and day and reconcile on reconnect; a conflicting mark for the same pupil and day becomes a correction to review, never two marks"
+}
+
+operation CorrectAttendance {
+  actor: Teacher
+  input: [attendance_record: AttendanceRecord, corrected_mark: Text, reason: Text]
+  requires: [teacher_owns_class, reason_given]
+  effect: "create AttendanceCorrection with status recorded"
+  failure: "NoMarkToCorrect: explain there is no mark for that pupil and day yet and offer to mark attendance first"
+  offline: "queue the correction with its reason on the device and reconcile on reconnect, keeping the original mark visible until the correction confirms"
+}
+
+operation ReviewAbsenceFlags {
+  actor: HeadTeacher
+  input: [pupil: Pupil, absence_count: Quantity]
+  effect: "create AbsenceFlag with status raised"
+  failure: "BelowThreshold: show the pupil recent attendance and explain a flag is raised at three absences in fourteen days, with no flag created"
+  offline: "show flags from the last sync labelled as cached; new flags from offline marks appear after reconciliation"
+}
+
+operation RequestWaiver {
+  actor: Bursar
+  input: [account: PupilFeeAccount, amount: Money, reason: Text]
+  requires: [reason_given, amount_not_above_balance]
+  effect: "create FeeAdjustment with status requested"
+  failure: "WaiverExceedsBalance: show the honest balance and offer to request a waiver of exactly the balance, never more"
+  offline: "queue the waiver request with its reason; the balance does not change until the head teacher approves and the bursar applies it"
+}
+
+operation RequestRefund {
+  actor: Bursar
+  input: [account: PupilFeeAccount, amount: Money, reason: Text]
+  requires: [reason_given, amount_not_above_amount_covered]
+  effect: "create FeeAdjustment with status requested"
+  failure: "RefundExceedsCovered: show how much has actually been covered and offer to request a refund of at most that amount"
+  offline: "queue the refund request with its reason; no money moves and the balance does not change until approval, application and reconnection"
+}
+
+operation ApproveAdjustment {
+  actor: HeadTeacher
+  input: [adjustment: FeeAdjustment]
+  effect: "move FeeAdjustment to approved where id = adjustment"
+  failure: "AlreadyDecided: show who approved or rejected it and when, and offer a new adjustment request instead of re-deciding history"
+  offline: "refuse honestly with a next step: approvals need the school record so two decisions cannot conflict, retry when back online; the request stays safely queued"
+}
+
+operation RejectAdjustment {
+  actor: HeadTeacher
+  input: [adjustment: FeeAdjustment]
+  effect: "move FeeAdjustment to rejected where id = adjustment"
+  failure: "AlreadyDecided: show the earlier decision and its reason instead of overwriting it"
+  offline: "refuse honestly with a next step: decisions need the school record, retry when back online; the request stays safely queued"
+}
+
+operation ApplyWaiver {
+  actor: Bursar
+  input: [adjustment: FeeAdjustment, account: PupilFeeAccount, amount: Money]
+  requires: [adjustment_approved, amount_not_above_balance]
+  effect: "move FeeAdjustment to applied where id = adjustment; increment PupilFeeAccount.amount_covered by amount where id = account"
+  failure: "NotApprovedOrExceedsBalance: show the adjustment state and the honest balance, and offer to wait for approval or request a smaller waiver; the balance never goes below zero"
+  offline: "refuse honestly with a next step: applying a waiver changes the official balance, so it waits for reconnection; the approved waiver stays visible as pending"
+}
+
+operation ApplyRefund {
+  actor: Bursar
+  input: [adjustment: FeeAdjustment, account: PupilFeeAccount, amount: Money]
+  requires: [adjustment_approved, amount_not_above_amount_covered]
+  effect: "move FeeAdjustment to applied where id = adjustment; decrement PupilFeeAccount.amount_covered by amount where id = account"
+  failure: "NotApprovedOrExceedsCovered: show the adjustment state and how much has been covered, and offer to wait for approval or request a smaller refund"
+  offline: "refuse honestly with a next step: applying a refund changes the official balance, so it waits for reconnection; the approved refund stays visible as pending"
+}
+
+operation GrantConsent {
+  actor: Guardian
+  input: [guardian: GuardianProfile, pupil: Pupil, recipient: Text, purpose: Text, scope: Text, expires_on: Date]
+  requires: [guardian_owns_pupil, recipient_named, purpose_named, expiry_set]
+  effect: "create ConsentGrant with status granted"
+  failure: "ConsentTooBroad: explain consent must name one recipient, one purpose, a limited scope and an expiry, and offer to narrow it before granting"
+  offline: "queue the grant on the device; nothing is shared until the grant confirms on reconnect"
+}
+
+operation RevokeConsent {
+  actor: Guardian
+  input: [consent: ConsentGrant]
+  requires: [guardian_owns_pupil]
+  effect: "move ConsentGrant to revoked where id = consent"
+  failure: "AlreadyRevokedOrExpired: show when consent ended and confirm sharing is already stopped"
+  offline: "record the revocation on the device immediately, pause all sharing for that child at once, and confirm the revocation to the school record on reconnect"
+}
+
+operation ShareChildRecord {
+  actor: HeadTeacher
+  input: [pupil: Pupil, consent: ConsentGrant, recipient: Text]
+  requires: [consent_granted_unexpired_and_unrevoked, recipient_matches_consent, purpose_matches_consent]
+  effect: "create SharingRecord with status shared"
+  failure: "NoValidConsent: refuse to share, name exactly what consent is missing or expired, and offer to ask the guardian for a limited consent; never share first and ask later"
+  offline: "refuse honestly with a next step: external sharing pauses offline because consent state cannot be confirmed, retry when back online"
+}
+
+operation StopSharing {
+  actor: HeadTeacher
+  input: [sharing: SharingRecord]
+  effect: "move SharingRecord to stopped where id = sharing"
+  failure: "AlreadyStopped: show when sharing stopped and confirm the recipient access is already removed"
+  offline: "record the stop on the device immediately and remove access locally; confirm to the school record on reconnect"
+}
+
+operation ReconcileTermTakings {
+  actor: Bursar
+  input: [term: Term, receipts_total: Money, payments_total: Money, difference: Money]
+  effect: "create Reconciliation with status started"
+  failure: "DifferenceFound: show the exact difference and the receipts and payments behind it, and offer to investigate item by item; never force the totals to match"
+  offline: "reconcile device-recorded payments and provisional receipts locally, label the result provisional, and confirm against the school record on reconnect"
+}
+
+operation ViewSchoolOverview {
+  actor: HeadTeacher
+  input: [term: Term]
+  effect: "show enrolment, attendance flags, fee balances, pending adjustments and reconciliation state for the whole school"
+  failure: "TermNotOpen: show the most recent closed term labelled as closed and offer to open the next term setup"
+  offline: "show the last reconciled overview from cache labelled with its sync time, with pending offline items counted separately"
+}
+
+journey Enrolment {
+  steps: [guardian_details, RegisterGuardian, EnrolPupil, OpenFeeAccount, enrolment_confirmation]
+  empty: "no pupils enrolled yet: explain enrolment takes a guardian, a class and a fee schedule, and offer to enrol the first pupil or publish the fee schedule first"
+  error: "duplicate guardian or closed class: show the existing record and offer the sibling, another class or the waiting list, never a dead end"
+  offline: "queue guardian, pupil and account together on the device, show them as provisional, and reconcile on reconnect without duplicates"
+}
+
+journey PayFees {
+  steps: [balance_overview, PayFeeInstalment, receipt_and_new_balance]
+  empty: "nothing owed: show the settled balance and past receipts, and offer the next term schedule when published"
+  error: "payment fails or is duplicated: keep the balance unchanged or show the original receipt, and offer retry, a smaller instalment, or cash at the bursar desk"
+  offline: "record now with an idempotency key, give a provisional receipt, label the balance pending reconciliation, and reconcile on reconnect without double-counting"
+}
+
+journey CashPaymentAtDesk {
+  steps: [find_pupil_account, RecordCashPayment, IssueReceipt, receipt_and_new_balance]
+  empty: "no account found: offer to search by guardian phone or enrol the pupil first, never take cash against no account"
+  error: "duplicate key or overpayment: show the original receipt or the honest balance and offer exactly the balance or change back"
+  offline: "record the cash payment on the device with a provisional receipt number and reconcile on reconnect without double-counting"
+}
+
+journey GuardianBalance {
+  steps: [choose_child, ViewBalance, payment_history]
+  empty: "no children linked yet: explain the bursar links children at enrolment and offer to contact the school office with the guardian phone number"
+  error: "child not linked to this guardian: refuse without revealing other children and offer the guardian own children list"
+  offline: "show the last reconciled balance from cache with its confirmation time, plus pending offline payments clearly labelled"
+}
+
+journey AttendanceMarking {
+  steps: [open_class_register, ViewClassList, MarkAttendance, register_complete]
+  empty: "class list is empty: explain no pupils are enrolled in this class yet and offer to ask the bursar to enrol pupils or check the class assignment"
+  error: "attendance already marked: show the existing mark and offer a recorded correction with a reason, never a second mark"
+  offline: "mark the whole register on the device at the classroom door and reconcile on reconnect; conflicts become corrections to review"
+}
+
+journey AttendanceCorrectionJourney {
+  steps: [open_day_register, CorrectAttendance, correction_confirmation]
+  empty: "no marks for that day: explain there is nothing to correct yet and offer to mark attendance first"
+  error: "correction without a reason: ask for the reason before saving, keeping the original mark visible"
+  offline: "queue the correction with its reason and keep the original mark shown until reconciliation confirms the change"
+}
+
+journey WaiverRequest {
+  steps: [adjustment_request, RequestWaiver, awaiting_head_teacher_approval, ApplyWaiver, updated_balance]
+  empty: "no adjustments requested: show the honest balance and explain waivers start as a reasoned request the head teacher approves"
+  error: "request exceeds balance or approval refused: show the balance, the decision and the reason, and offer a smaller request or paying the balance"
+  offline: "requests queue with their reason; applying waits for the school record, and the balance is labelled unchanged until then"
+}
+
+journey RefundRequest {
+  steps: [adjustment_request, RequestRefund, awaiting_head_teacher_approval, ApplyRefund, updated_balance]
+  empty: "no refunds requested: show how much has been covered and explain refunds start as a reasoned request the head teacher approves"
+  error: "request exceeds amount covered or approval refused: show the covered amount, the decision and the reason, and offer a smaller request"
+  offline: "requests queue with their reason; applying waits for the school record, and the balance is labelled unchanged until then"
+}
+
+journey AdjustmentDecision {
+  steps: [pending_adjustments, ApproveAdjustment, decision_confirmation]
+  empty: "no adjustments awaiting a decision: show recent waiver and refund decisions with their reasons"
+  error: "adjustment already decided: show who decided and when instead of re-deciding history"
+  offline: "show pending requests from the last sync labelled as cached; decisions wait for the school record so two decisions cannot conflict"
+}
+
+journey GuardianConsent {
+  steps: [consent_explanation, GrantConsent, consent_active, RevokeConsent, sharing_stopped]
+  empty: "no consent granted: explain nothing is shared beyond the school, and offer to grant a limited consent naming recipient, purpose and expiry"
+  error: "consent too broad: explain it must name one recipient, one purpose, a limited scope and an expiry, and offer to narrow it"
+  offline: "grants queue until consent confirms; revocation applies on the device immediately and stops sharing at once"
+}
+
+journey SharingWithConsent {
+  steps: [check_consent, ShareChildRecord, sharing_confirmation, StopSharing]
+  empty: "no consent on file: explain nothing can be shared beyond the school yet, and offer to ask the guardian for a limited consent"
+  error: "consent missing, expired or revoked: refuse to share, say exactly why, and offer to ask the guardian for a fresh limited consent"
+  offline: "sharing pauses offline because consent state cannot be confirmed; stopping sharing applies immediately"
+}
+
+journey AbsenceReview {
+  steps: [absence_flags, ReviewAbsenceFlags, guardian_follow_up]
+  empty: "no absence flags: show that no pupil has reached three absences in fourteen days and offer the full attendance view"
+  error: "pupil below threshold: show recent attendance and explain when a flag would be raised"
+  offline: "show cached flags labelled with their sync time; flags from offline marks appear after reconciliation"
+}
+
+journey TermReconciliation {
+  steps: [term_totals, ReconcileTermTakings, reconciliation_result]
+  empty: "no payments this term yet: show zero takings honestly and offer to check the fee schedule and enrolment instead of a blank report"
+  error: "receipts and payments differ: show the exact difference with the items behind it and offer item by item investigation, never force a match"
+  offline: "reconcile device records locally as provisional and confirm against the school record on reconnect"
+}
+
+journey SchoolOverview {
+  steps: [term_overview, ViewSchoolOverview, flags_and_pending_decisions]
+  empty: "no pupils enrolled yet: show an honest empty school and offer enrolment and fee schedule setup as the next steps"
+  error: "term not open: show the last closed term labelled as closed and offer next term setup"
+  offline: "show the cached overview with its sync time and pending offline items counted separately"
+}
+
+design SchoolDeskDesign {
+  palette: "warm paper ground, deep ink text, one chalkboard green accent; bright daylight, calm for guardians and high contrast at the classroom door, never dark or moody"
+  type: "one sturdy serif for headlines, one highly readable sans for body and numbers; five sizes maximum, balances and marks large enough to read at arm length"
+  voice: "plain, warm and exact; every label says what happens next, every amount names the child and term it belongs to, no hype and no blame"
+  motion: "fast and physical; a mark or payment confirms with a short settle, nothing floats, bounces or glows, and reduced motion is respected"
+  background: "#FFF8E7"
+  ink: "#1C2418"
+  accent: "#166534"
+  font: "Atkinson Hyperlegible, sans-serif"
+}
+
+surface GuardianWeb {
+  journeys: [PayFees, GuardianBalance, GuardianConsent]
+  design: SchoolDeskDesign
+  actor: Guardian
+}
+
+surface TeacherWeb {
+  journeys: [AttendanceMarking, AttendanceCorrectionJourney]
+  design: SchoolDeskDesign
+  actor: Teacher
+}
+
+surface BursarWeb {
+  journeys: [Enrolment, CashPaymentAtDesk, WaiverRequest, RefundRequest, TermReconciliation]
+  design: SchoolDeskDesign
+  actor: Bursar
+}
+
+surface HeadTeacherWeb {
+  journeys: [SchoolOverview, AbsenceReview, AdjustmentDecision, SharingWithConsent]
+  design: SchoolDeskDesign
+  actor: HeadTeacher
+}
+
+policy Money {
+  rule: "every payment, waiver and refund is audited with who, when, how much and why; charges are idempotent by idempotency key so a retry never counts twice; the balance never goes below zero and history is never edited, only adjusted by approved, reasoned waiver or refund entries"
+}
+
+policy Access {
+  rule: "a guardian sees only their own children, a teacher sees only their own class, the bursar sees fee accounts and receipts, and the head teacher sees the whole school; refusals never reveal whether another child or class exists"
+}
+
+policy Attendance {
+  rule: "at most one mark per pupil per day, enforced by a register_key derived from pupil and school_day; correcting a mark creates a correction with the previous mark and a reason; three absences in a rolling fourteen days flags the pupil to the head teacher"
+}
+
+policy DataSharing {
+  rule: "a child record or photo is shared beyond the school only under the guardian explicit, limited, expiring and revocable consent naming recipient and purpose; revocation stops sharing immediately"
+}
+
+consent ChildDataSharing {
+  actor: Guardian
+  operations: [ShareChildRecord, GrantConsent, RevokeConsent]
+  limits: "one named recipient, one named purpose, limited scope, expires on the consent expiry date, revocable by the guardian at any time with immediate effect"
+}
+
+consent PaymentMandate {
+  actor: Guardian
+  operations: [PayFeeInstalment]
+  limits: "per transaction at most the balance owed for that child and term, total at most the term total fee, idempotency key on every charge, revocable by paying cash at the bursar desk instead"
+}
+
+workflow AbsenceFlagging {
+  trigger: "attendance marks reconciled for a school day"
+  steps: [MarkAttendance, ReviewAbsenceFlags]
+  retry: "recheck the fourteen day absence count once after reconciliation completes"
+  failure: "if the count cannot be confirmed, keep the marks, show the head teacher a pending review notice, and never guess a flag"
+  compensation: "a flag raised in error is acknowledged and resolved with a reason, keeping the attendance history intact"
+}
+
+workflow OfflineReconciliation {
+  trigger: "device reconnects with queued payments, attendance marks, enrolments or consent changes"
+  steps: [PayFeeInstalment, IssueReceipt, MarkAttendance, ReconcileTermTakings]
+  retry: "retry sync with the same idempotency keys so nothing is recorded twice"
+  failure: "conflicts are shown item by item to the bursar or teacher as corrections to review; nothing is silently overwritten or double-counted"
+  compensation: "a duplicated provisional receipt is voided against the original payment, keeping one receipt and one audit trail"
+}
+
+budget DailyOperations {
+  metric: "operations per day"
+  limit: 2000
+}
+
+logic BalanceCalculation {
+  input: [total_fee, amount_covered]
+  output: balance
+  rule: "the balance guardians see is derived, never stored or edited: balance equals total_fee minus amount_covered and is never below zero; waivers increase amount_covered and refunds decrease it, each only after head teacher approval"
+}
+
+logic AbsenceFlagRule {
+  input: [absence_count]
+  output: absence_flag
+  rule: "raise a flag to the head teacher at three absences in a rolling fourteen days"
+}
+
+unknown PaymentProvider {
+  blocks: [PayFeeInstalment]
+  question: "Which payment channel should guardians use at launch: a named provider such as Paystack or Flutterwave, bank transfer with bursar confirmation, or cash-only at the bursar desk?"
+  safe_default: bursar_recorded_cash_and_bank_transfer
+}
+
+unknown ReminderChannel {
+  blocks: [PayFeeInstalment]
+  question: "How should fee reminders reach guardians: SMS, WhatsApp, printed notes sent home, or no reminders at launch?"
+  safe_default: printed_receipt_and_school_notice
+}

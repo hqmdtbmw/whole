@@ -1,0 +1,482 @@
+{
+  "$defs": {
+    "actorNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "actor"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "actor: who acts. No required fields; specialise with extends."
+    },
+    "algorithmNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "algorithm"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "algorithm: executable capability with a contract. Checker requires fields input, output and contract (W028)."
+    },
+    "budgetNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "budget"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "budget: declared budget scope."
+    },
+    "clockNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "clock"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "clock: declared duration/increment/expiry timer (W037)."
+    },
+    "consentNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "consent"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "consent: declared consent scope."
+    },
+    "designNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "design"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "design: explicit design decisions. Checker requires fields palette, type, voice and motion; defaults do not compile."
+    },
+    "entityNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "entity"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "entity: data with rules. Checker requires fields fields, lifecycle, invariant and privacy."
+    },
+    "fieldValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A field value as parsed from the text projection: a bare word or quoted string, a [a, b] list of strings, or (for repeated keys) a list collecting earlier values."
+    },
+    "fields": {
+      "additionalProperties": {
+        "$ref": "#/$defs/fieldValue"
+      },
+      "description": "Field map for one node. Keys are snake_case. Required keys per kind are enforced by the scope checker (see AGENTS.md section 2), not by this schema, so that fragments can be represented and refused with structured diagnostics.",
+      "propertyNames": {
+        "pattern": "^[a-z_][a-z0-9_]*$"
+      },
+      "type": "object"
+    },
+    "integrationNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "integration"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "integration: declared external-system scope."
+    },
+    "journeyNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "journey"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "journey: a path a user walks. Checker requires fields steps, empty, error and offline."
+    },
+    "kind": {
+      "description": "The closed construct set. One way to write each thing.",
+      "enum": [
+        "product",
+        "actor",
+        "entity",
+        "operation",
+        "journey",
+        "surface",
+        "design",
+        "policy",
+        "workflow",
+        "integration",
+        "consent",
+        "budget",
+        "unknown",
+        "logic",
+        "view",
+        "algorithm",
+        "notification",
+        "subscription",
+        "clock"
+      ],
+      "type": "string"
+    },
+    "logicNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "logic"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "logic: declared logic scope."
+    },
+    "name": {
+      "description": "Node name, PascalCase identifier.",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "type": "string"
+    },
+    "node": {
+      "additionalProperties": false,
+      "description": "One declared construct. id is always 'kind:Name'.",
+      "properties": {
+        "extends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Name of the node this one specialises, or null."
+        },
+        "field_modifiers": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Field modifiers (unique/required/optional/nonneg) per field.",
+          "type": "object"
+        },
+        "field_types": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Typed entity fields: field name -> type name.",
+          "type": "object"
+        },
+        "fields": {
+          "$ref": "#/$defs/fields"
+        },
+        "id": {
+          "description": "Stable node id: kind and name joined by a colon, e.g. entity:Booking.",
+          "pattern": "^(product|actor|entity|operation|journey|surface|design|policy|workflow|integration|consent|budget|unknown|logic|view|algorithm|notification|subscription|clock):[A-Za-z_][A-Za-z0-9_]*$",
+          "type": "string"
+        },
+        "input_modifiers": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Input modifiers per input.",
+          "type": "object"
+        },
+        "input_types": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Typed operation inputs: input name -> type name.",
+          "type": "object"
+        },
+        "kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "line": {
+          "description": "1-based source line where the block starts.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "extends",
+        "fields",
+        "line"
+      ],
+      "type": "object"
+    },
+    "notificationNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "notification"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "notification: declared delivery channel/template. Checker validates channel, template, consent and operation (W036)."
+    },
+    "operationNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "operation"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "operation: one thing an actor can do. Checker requires fields actor, input, effect and failure; actor must name a declared actor; money-moving operations require a policy Money node."
+    },
+    "policyNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "policy"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "policy: a governing rule, conventionally in field rule. A policy named Money is required when any operation moves money."
+    },
+    "productNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "product"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "product: the whole scope. Checker requires fields outcome and targets."
+    },
+    "subscriptionNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "subscription"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "subscription: declared realtime channel served over SSE (W037)."
+    },
+    "surfaceNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "surface"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "surface: where journeys meet design. Checker requires fields journeys and design, referencing declared nodes by name."
+    },
+    "unknownNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unknown"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "unknown: an explicit hole in scope. Checker requires fields blocks and question; safe_default is optional. A well-formed unknown is a warning, not an error."
+    },
+    "viewNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "view"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "view: declared read view over an entity. Checker requires fields entity and empty (W026)."
+    },
+    "workflowNode": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/node"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "workflow"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "workflow: declared multi-step process scope."
+    }
+  },
+  "$id": "urn:whole:graph-schema:1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Canonical graph JSON produced by parsing a .whole program (whole.parser.parse), migrated by whole.compat.migrate_graph, and consumed by the checker, generator, simulator and MCP tools. Frozen at schema 1.0 for the Whole 1.x line: within 1.x this schema only gains optional properties; required keys, the kind enum and the legacy wire version const do not change (docs/COMPATIBILITY.md). Intended for constrained generation: a model emitting this shape emits a valid Whole graph skeleton. Field values are strings or lists of strings, exactly as the text projection parses them; repeated keys collect into a list, so a list may itself contain lists. Required fields per kind are enforced by the scope checker, not this schema, so fragments can be represented and refused with structured diagnostics.",
+  "properties": {
+    "nodes": {
+      "description": "Every declared construct, in source order.",
+      "items": {
+        "$ref": "#/$defs/node"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "description": "Frozen graph schema version. Added by whole.compat.migrate_graph; absent in pre-1.0 graphs, which readers must still accept throughout 1.x. When present it is authoritative over the legacy version field.",
+      "type": "string"
+    },
+    "version": {
+      "const": "0.1",
+      "description": "Legacy graph wire version, pinned at 0.1 for the whole 1.x line so pre-1.0 consumers keep reading migrated graphs. New readers key off schema_version when present.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "nodes"
+  ],
+  "title": "Whole canonical graph (schema 1.0, frozen for 1.x)",
+  "type": "object",
+  "version": "1.0",
+  "x-whole-schema-version": "1.0"
+}

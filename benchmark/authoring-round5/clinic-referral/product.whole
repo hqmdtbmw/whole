@@ -1,0 +1,606 @@
+# Clinic referral and ambulance network.
+# Money terms are stored on each Referral record at creation: the deposit
+# requirement (zero on the record for emergency referrals), the total fee,
+# and the clinic/hospital/ambulance split percentages. Gates read the
+# stored terms, never caller-declared amounts or urgency.
+# Patient consent mandates are records with per-transaction and cumulative
+# total limits plus expiry; mandate money rules gate every money movement.
+
+product ClinicReferralNetwork {
+  outcome: "A clinic refers a patient to a hospital, an ambulance is dispatched against the stored referral terms, and the fee is split between clinic, hospital and ambulance under the patient consent mandate."
+  non_goals: [clinical_diagnosis, hospital_bed_management, insurance_claims, ambulance_fleet_maintenance]
+  targets: [web, android, agent_mcp]
+}
+
+actor Patient
+actor ClinicClinician
+actor HospitalCoordinator
+actor AmbulanceDispatcher
+actor AmbulanceCrew
+actor Coordinator
+actor Auditor extends Coordinator
+
+entity Clinic {
+  fields: [clinic_ref: Text unique, name: Text, region: Text, contact_phone: Phone, status: Status]
+  lifecycle: [active, suspended, retired]
+  invariant: "a suspended clinic submits no new referrals"
+  privacy: "visible to network coordinators, dispatchers and the clinic itself"
+}
+
+entity Hospital {
+  fields: [hospital_ref: Text unique, name: Text, region: Text, contact_phone: Phone, specialties: Text, status: Status]
+  lifecycle: [active, suspended, retired]
+  invariant: "a suspended hospital receives no new referrals"
+  privacy: "visible to network coordinators, referring clinics and the hospital itself"
+}
+
+entity Ambulance {
+  fields: [ambulance_ref: Text unique, base_ref: Text, crew_ref: Text, availability: Enum[available, dispatched, returning, out_of_service], status: Status]
+  lifecycle: [active, maintenance, retired]
+  invariant: "an out_of_service ambulance is never dispatched"
+  privacy: "visible to dispatchers, coordinators and its own crew"
+}
+
+entity Referral {
+  fields: [referral_reference: Text unique, patient_ref: Text private, clinic_ref: Text, hospital_ref: Text, ambulance_ref: Text optional, crew_ref: Text optional, urgency: Enum[routine, urgent, emergency], reason: Text private, deposit_required_minor: Integer nonneg, fee_total_minor: Integer nonneg, clinic_pct: Decimal, hospital_pct: Decimal, ambulance_pct: Decimal, decline_reason: Text optional, cancellation_reason: Text optional, created_on: Date, dispatched_at: DateTime optional, arrived_at: DateTime optional, completed_at: DateTime optional, status: Status]
+  lifecycle: [draft, submitted, accepted, dispatched, arrived, completed, settled, declined, cancelled]
+  invariant: "deposit_required_minor never negative"
+  invariant: "fee_total_minor never negative"
+  invariant: "emergency referrals carry a zero deposit requirement on the record"
+  invariant: "the stored percentages are the agreed fee split for this referral"
+  privacy: "visible to the patient, the referring clinic, the receiving hospital, the assigned crew and coordinators; the clinical reason is private"
+}
+
+entity ConsentMandate {
+  fields: [mandate_ref: Text unique, patient_ref: Text private, operation: Text, per_transaction_limit_minor: Integer nonneg, total_limit_minor: Integer nonneg, granted_on: Date, expires_on: Date, status: Status]
+  lifecycle: [active, expired, revoked]
+  invariant: "per_transaction_limit_minor never negative"
+  invariant: "total_limit_minor never negative"
+  privacy: "visible to the patient and coordinators; every use is audited"
+}
+
+entity ReferralPayment {
+  fields: [payment_reference: Text unique, referral_reference: Text, mandate_ref: Text, patient_ref: Text private, amount_minor: Integer nonneg, clinic_minor: Integer optional, hospital_minor: Integer optional, ambulance_minor: Integer optional, recorded_on: Date, status: Status]
+  lifecycle: [confirmed, settled, voided]
+  invariant: "amount_minor never negative"
+  privacy: "visible to the patient, the clinic, the hospital, the ambulance operator and coordinators; every record is audited"
+}
+
+entity Dispute {
+  fields: [dispute_reference: Text unique, referral_reference: Text, raised_by_ref: Text, category: Enum[fee, deposit, transport, clinical, other], description: Text private, amount_in_dispute_minor: Integer nonneg optional, resolution: Text optional, raised_on: Date, status: Status]
+  lifecycle: [open, under_review, escalated, resolved, rejected]
+  invariant: "amount_in_dispute_minor never negative"
+  privacy: "visible to the patient who raised it and coordinators; the description is private"
+}
+
+operation RegisterClinic {
+  actor: Coordinator
+  input: [clinic_ref: Text, name: Text, region: Text, contact_phone: Phone]
+  effect: "create Clinic with status active"
+  failure: "ClinicExists: show the existing clinic record and offer to open it instead of duplicating"
+  offline: "queue the registration and confirm on reconnect; the clinic cannot refer until confirmed"
+}
+
+operation SuspendClinic {
+  actor: Coordinator
+  input: [clinic_ref: Text]
+  effect: "move Clinic to suspended where clinic_ref = clinic_ref"
+  failure: "ClinicNotFound: show registered clinics and offer to pick the right one"
+  offline: "refuse offline: suspension must reach every clinic and dispatcher before it is relied on"
+}
+
+operation RetireClinic {
+  actor: Coordinator
+  input: [clinic_ref: Text]
+  effect: "move Clinic to retired where clinic_ref = clinic_ref"
+  failure: "ClinicNotFound: show registered clinics and offer to pick the right one"
+  offline: "refuse offline: retirement must be confirmed against open referrals first"
+}
+
+operation RegisterHospital {
+  actor: Coordinator
+  input: [hospital_ref: Text, name: Text, region: Text, contact_phone: Phone, specialties: Text]
+  effect: "create Hospital with status active"
+  failure: "HospitalExists: show the existing hospital record and offer to open it instead of duplicating"
+  offline: "queue the registration and confirm on reconnect"
+}
+
+operation SuspendHospital {
+  actor: Coordinator
+  input: [hospital_ref: Text]
+  effect: "move Hospital to suspended where hospital_ref = hospital_ref"
+  failure: "HospitalNotFound: show registered hospitals and offer to pick the right one"
+  offline: "refuse offline: suspension must reach every referring clinic before it is relied on"
+}
+
+operation RetireHospital {
+  actor: Coordinator
+  input: [hospital_ref: Text]
+  effect: "move Hospital to retired where hospital_ref = hospital_ref"
+  failure: "HospitalNotFound: show registered hospitals and offer to pick the right one"
+  offline: "refuse offline: retirement must be confirmed against open referrals first"
+}
+
+operation RegisterAmbulance {
+  actor: Coordinator
+  input: [ambulance_ref: Text, base_ref: Text, crew_ref: Text, availability: Enum[available, dispatched, returning, out_of_service]]
+  effect: "create Ambulance with status active"
+  failure: "AmbulanceExists: show the existing ambulance record and offer to open it instead of duplicating"
+  offline: "queue the registration and confirm on reconnect; dispatchers see it only once confirmed"
+}
+
+operation SetAmbulanceAvailability {
+  actor: AmbulanceDispatcher
+  input: [ambulance_ref: Text, availability: Enum[available, dispatched, returning, out_of_service]]
+  effect: "set Ambulance.availability to availability where ambulance_ref = ambulance_ref"
+  failure: "AmbulanceNotFound: show registered ambulances and offer to pick the right one"
+  offline: "queue the change with its timestamp and apply on reconnect; dispatchers are warned the board may be stale"
+}
+
+operation MarkAmbulanceMaintenance {
+  actor: Coordinator
+  input: [ambulance_ref: Text]
+  effect: "move Ambulance to maintenance where ambulance_ref = ambulance_ref"
+  failure: "AmbulanceNotFound: show registered ambulances and offer to pick the right one"
+  offline: "queue the change and confirm on reconnect"
+}
+
+operation RetireAmbulance {
+  actor: Coordinator
+  input: [ambulance_ref: Text]
+  effect: "move Ambulance to retired where ambulance_ref = ambulance_ref"
+  failure: "AmbulanceNotFound: show registered ambulances and offer to pick the right one"
+  offline: "refuse offline: retirement must be confirmed against open dispatches first"
+}
+
+operation CreateReferral {
+  actor: ClinicClinician
+  input: [referral_reference: Text, patient_ref: Text, clinic_ref: Text, hospital_ref: Text, urgency: Enum[routine, urgent, emergency], reason: Text, deposit_required_minor: Integer, fee_total_minor: Integer, clinic_pct: Decimal, hospital_pct: Decimal, ambulance_pct: Decimal, created_on: Date]
+  effect: "create Referral with status draft"
+  failure: "ReferralExists: show the existing referral and offer to open it; invalid terms are refused with the field named, never silently corrected"
+  offline: "draft is saved on the clinic device and queued; the clinician sees it marked unsent until sync confirms it"
+}
+
+operation SubmitReferral {
+  actor: ClinicClinician
+  input: [referral_reference: Text]
+  effect: "move Referral to submitted where referral_reference = referral_reference"
+  failure: "ReferralNotFound: show the clinic drafts and offer to pick the right one"
+  offline: "queue the submission; the hospital sees the referral only after sync, and the clinic sees it marked queued"
+}
+
+operation CancelReferral {
+  actor: ClinicClinician
+  input: [referral_reference: Text, cancellation_reason: Text]
+  effect: "set Referral.cancellation_reason to cancellation_reason where referral_reference = referral_reference; move Referral to cancelled where referral_reference = referral_reference"
+  failure: "ReferralNotFound: show open referrals and offer to pick the right one; a dispatched referral is cancelled only through the dispatcher by phone first"
+  offline: "queue the cancellation and warn that a dispatched ambulance may already be moving; call the dispatcher for urgent cancellations"
+}
+
+operation AcceptReferral {
+  actor: HospitalCoordinator
+  input: [referral_reference: Text]
+  effect: "move Referral to accepted where referral_reference = referral_reference"
+  failure: "ReferralNotFound: show submitted referrals for this hospital and offer to pick the right one"
+  offline: "queue the acceptance; the clinic sees it as pending until sync confirms it"
+}
+
+operation DeclineReferral {
+  actor: HospitalCoordinator
+  input: [referral_reference: Text, decline_reason: Text]
+  effect: "set Referral.decline_reason to decline_reason where referral_reference = referral_reference; move Referral to declined where referral_reference = referral_reference"
+  failure: "ReferralNotFound: show submitted referrals for this hospital and offer to pick the right one; a decline without a reason is refused"
+  offline: "queue the decline with its reason; the clinic is told on sync and offered another hospital"
+}
+
+operation GrantConsentMandate {
+  actor: Patient
+  input: [mandate_ref: Text, patient_ref: Text, operation: Text, per_transaction_limit_minor: Integer, total_limit_minor: Integer, granted_on: Date, expires_on: Date]
+  effect: "create ConsentMandate with status active"
+  failure: "MandateExists: show the existing mandate and offer to revoke and re-grant instead of duplicating; limits and expiry are read back to the patient before granting"
+  offline: "refuse offline: a mandate is granted only when it can be recorded and audited immediately"
+}
+
+operation RevokeConsentMandate {
+  actor: Patient
+  input: [mandate_ref: Text]
+  effect: "move ConsentMandate to revoked where mandate_ref = mandate_ref"
+  failure: "MandateNotFound: show the patient mandates and offer to pick the right one"
+  offline: "queue the revocation, warn that it takes effect on sync, and offer the coordinator phone line for immediate revocation"
+}
+
+operation ExpireConsentMandate {
+  actor: Coordinator
+  input: [mandate_ref: Text, today: Date]
+  effect: "move ConsentMandate to expired where mandate_ref = mandate_ref"
+  failure: "MandateNotFound: show mandates past their expiry date and offer to pick the right one"
+  offline: "refuse offline: expiry is also enforced by date at every money movement, so nothing is lost by waiting for sync"
+}
+
+operation RecordDeposit {
+  actor: Patient
+  input: [payment_reference: Text, referral_reference: Text, mandate_ref: Text, patient_ref: Text, amount_minor: Integer, recorded_on: Date, today: Date]
+  effect: "create ReferralPayment with status confirmed"
+  failure: "MandateRefused: name the refusal (expired, over the per-transaction limit, over the cumulative total, wrong patient or wrong operation) and offer to grant a fresh mandate; nothing is recorded on refusal"
+  offline: "refuse offline: mandate limits cannot be verified without the record; emergency referrals need no deposit and are never blocked by this"
+  money: "mandate entity=ConsentMandate ref=mandate_ref actor=patient_ref amount=amount_minor operation=record_deposit actor_field=patient_ref operation_field=operation limit_field=per_transaction_limit_minor total_limit_field=total_limit_minor usage_entity=ReferralPayment usage_ref_field=mandate_ref usage_amount_field=amount_minor usage_accepted=[confirmed, settled] expires_field=expires_on today=today active=[active]"
+}
+
+operation DispatchAmbulance {
+  actor: AmbulanceDispatcher
+  input: [referral_reference: Text, ambulance_ref: Text, crew_ref: Text, dispatched_at: DateTime]
+  effect: "set Referral.ambulance_ref to ambulance_ref where referral_reference = referral_reference; set Referral.crew_ref to crew_ref where referral_reference = referral_reference; set Referral.dispatched_at to dispatched_at where referral_reference = referral_reference; move Referral to dispatched where referral_reference = referral_reference"
+  failure: "DepositInsufficient: show the stored deposit requirement and the confirmed deposits against it, and offer to record the remaining deposit; emergency referrals store a zero requirement and dispatch with no deposit"
+  offline: "dispatch by phone or radio first for emergencies and record on reconnect; for routine referrals the last synced deposit position is shown and marked stale"
+  money: "deposit entity=ReferralPayment ref=referral_reference reference_field=referral_reference amount_field=amount_minor required_entity=Referral required_ref=referral_reference required_field=deposit_required_minor accepted=[confirmed]"
+}
+
+operation MarkArrivedAtPatient {
+  actor: AmbulanceCrew
+  input: [referral_reference: Text, arrived_at: DateTime]
+  effect: "set Referral.arrived_at to arrived_at where referral_reference = referral_reference; move Referral to arrived where referral_reference = referral_reference"
+  failure: "ReferralNotFound: show the crew assigned referrals and offer to pick the right one"
+  offline: "queue the arrival with its device timestamp; coordinators see the last synced state marked stale"
+}
+
+operation CompleteTransport {
+  actor: AmbulanceCrew
+  input: [referral_reference: Text, completed_at: DateTime]
+  effect: "set Referral.completed_at to completed_at where referral_reference = referral_reference; move Referral to completed where referral_reference = referral_reference"
+  failure: "ReferralNotFound: show the crew assigned referrals and offer to pick the right one"
+  offline: "queue the completion with its device timestamp; settlement waits for sync so fees are never split on stale state"
+}
+
+operation SettleReferralFees {
+  actor: Coordinator
+  input: [payment_reference: Text, referral_reference: Text, mandate_ref: Text, patient_ref: Text, amount_minor: Integer, recorded_on: Date, today: Date]
+  effect: "create ReferralPayment with status settled; move Referral to settled where referral_reference = referral_reference"
+  failure: "SettlementRefused: name the refusal (amount not equal to the stored fee total, stored percentages not summing to exactly 100, or mandate expired, over limit, over cumulative total, wrong patient or wrong operation) and offer the stored terms to correct; nothing is recorded on refusal"
+  offline: "refuse offline: the split and mandate position must be verified against current records before money moves"
+  money: "equals amount=amount_minor entity=Referral ref=referral_reference field=fee_total_minor"
+  money: "split total=amount_minor ref=referral_reference parts=[clinic_minor:Referral.clinic_pct, hospital_minor:Referral.hospital_pct, ambulance_minor:Referral.ambulance_pct]"
+  money: "mandate entity=ConsentMandate ref=mandate_ref actor=patient_ref amount=amount_minor operation=settle_fees actor_field=patient_ref operation_field=operation limit_field=per_transaction_limit_minor total_limit_field=total_limit_minor usage_entity=ReferralPayment usage_ref_field=mandate_ref usage_amount_field=amount_minor usage_accepted=[confirmed, settled] expires_field=expires_on today=today active=[active]"
+}
+
+operation ReverseSettlementRecord {
+  actor: Coordinator
+  input: [payment_reference: Text]
+  effect: "move ReferralPayment to voided where payment_reference = payment_reference"
+  failure: "RecordNotFound: show settled records for the referral and offer to pick the right one; reversal is allowed only after a resolved dispute, and the original record stays in the audit trail"
+  offline: "refuse offline: reversals must be audited against current records immediately"
+}
+
+operation RaiseDispute {
+  actor: Patient
+  input: [dispute_reference: Text, referral_reference: Text, raised_by_ref: Text, category: Enum[fee, deposit, transport, clinical, other], description: Text, amount_in_dispute_minor: Integer, raised_on: Date]
+  effect: "create Dispute with status open"
+  failure: "DisputeExists: show the existing dispute and offer to open it instead of duplicating"
+  offline: "queue the dispute on the device and confirm on reconnect; the patient sees it marked unsent until then"
+}
+
+operation ReviewDispute {
+  actor: Coordinator
+  input: [dispute_reference: Text]
+  effect: "move Dispute to under_review where dispute_reference = dispute_reference"
+  failure: "DisputeNotFound: show open disputes and offer to pick the right one"
+  offline: "refuse offline: dispute handling is coordinator work against current records"
+}
+
+operation EscalateDispute {
+  actor: Coordinator
+  input: [dispute_reference: Text]
+  effect: "move Dispute to escalated where dispute_reference = dispute_reference"
+  failure: "DisputeNotFound: show open disputes and offer to pick the right one"
+  offline: "refuse offline: escalation must reach the senior coordinator immediately"
+}
+
+operation ResolveDispute {
+  actor: Coordinator
+  input: [dispute_reference: Text, resolution: Text]
+  effect: "set Dispute.resolution to resolution where dispute_reference = dispute_reference; move Dispute to resolved where dispute_reference = dispute_reference"
+  failure: "DisputeNotFound: show open disputes and offer to pick the right one; a resolution without a written outcome is refused"
+  offline: "refuse offline: the patient must be able to see the outcome as soon as it is recorded"
+}
+
+operation RejectDispute {
+  actor: Coordinator
+  input: [dispute_reference: Text, resolution: Text]
+  effect: "set Dispute.resolution to resolution where dispute_reference = dispute_reference; move Dispute to rejected where dispute_reference = dispute_reference"
+  failure: "DisputeNotFound: show open disputes and offer to pick the right one; a rejection without a written reason is refused"
+  offline: "refuse offline: the patient must be able to see the reason as soon as it is recorded"
+}
+
+journey ClinicReferral {
+  steps: [choose_hospital, CreateReferral, SubmitReferral, track_referral, CancelReferral]
+  empty: "no hospitals registered for the region: show the coordinator contact and offer to draft the referral anyway"
+  error: "referral refused: name the field or term that failed and keep the draft editable, never discard clinical notes"
+  offline: "draft and queue on the clinic device with an unsent marker; sync sends in creation order on reconnect"
+}
+
+journey OfflineClinicReferral {
+  steps: [CreateReferral, SubmitReferral, sync_status]
+  empty: "nothing queued: show the last sync time and offer to create a referral"
+  error: "sync conflict: keep both versions, mark the referral for coordinator review, and never overwrite a dispatched referral"
+  offline: "the whole journey works offline for drafting; submission, acceptance and money steps wait for sync and say so"
+}
+
+journey PatientConsent {
+  steps: [read_mandate_terms, GrantConsentMandate, RecordDeposit, RevokeConsentMandate]
+  empty: "no mandate granted: explain in plain words what a mandate allows, its limits and expiry, and offer to grant one"
+  error: "mandate refused at use: name whether it expired or hit a limit and offer to grant a fresh mandate with new limits"
+  offline: "granting and deposit recording refuse offline with the reason shown; revocation queues with a warning and a phone alternative"
+}
+
+journey HospitalAcceptance {
+  steps: [review_submitted_referrals, AcceptReferral, DeclineReferral]
+  empty: "no submitted referrals: show when the last referral arrived and keep the queue live"
+  error: "referral already handled by another coordinator: show its current state and who handled it, never double-accept"
+  offline: "queue accept or decline with its reason; clinics see the decision as pending until sync"
+}
+
+journey AmbulanceDispatch {
+  steps: [check_deposit_position, DispatchAmbulance, MarkArrivedAtPatient, CompleteTransport]
+  empty: "no accepted referrals waiting: show available ambulances and the last completed transport"
+  error: "deposit short of the stored requirement: show the shortfall and offer to record the remaining deposit; emergency referrals show a zero requirement and dispatch immediately"
+  offline: "emergencies dispatch by phone or radio and are recorded on reconnect; routine dispatch shows the last synced deposit position marked stale"
+}
+
+journey SettlementAndDispute {
+  steps: [review_completed_referral, SettleReferralFees, RaiseDispute, ReviewDispute, EscalateDispute, ResolveDispute, RejectDispute]
+  empty: "no completed referrals awaiting settlement: show recent settlements and open disputes"
+  error: "settlement refused: name the exact rule that refused it and show the stored terms, never adjust figures silently"
+  offline: "settlement refuses offline with the reason shown; raising a dispute queues on the patient device"
+}
+
+journey CoordinatorOversight {
+  steps: [open_coordinator_queue, ReviewDispute, ResolveDispute]
+  empty: "queue clear: show referral, deposit and dispute totals for the day and the last sync time per clinic"
+  error: "stale clinic data: mark each clinic with its last sync time so coordinators never act on silent staleness"
+  offline: "coordinator console is read-only offline with staleness markers; decisions wait for sync"
+}
+
+journey NetworkSetup {
+  steps: [RegisterClinic, RegisterHospital, RegisterAmbulance, SetAmbulanceAvailability]
+  empty: "no clinics, hospitals or ambulances registered: offer the registration steps in order"
+  error: "duplicate registration: show the existing record and offer to open it instead"
+  offline: "registrations queue and confirm on reconnect; nothing is dispatchable until confirmed"
+}
+
+journey NetworkAdministration {
+  steps: [SuspendClinic, RetireClinic, SuspendHospital, RetireHospital, MarkAmbulanceMaintenance, RetireAmbulance, ExpireConsentMandate, ReverseSettlementRecord]
+  empty: "nothing needs administration: show active clinics, hospitals, ambulances and mandates nearing expiry"
+  error: "record has open referrals or dispatches: list them and refuse retirement until they close"
+  offline: "administration refuses offline so suspensions and reversals are never based on stale state"
+}
+
+design ReferralDesign {
+  palette: "warm paper ground, deep ink text, one green accent; bright daylight clarity for rural clinic screens, never dark or moody"
+  type: "one strong grotesque for headlines, one readable sans for body; five sizes maximum, large tap targets"
+  voice: "plain and calm; every label says what happens next, money refusals name the exact reason"
+  motion: "fast and physical; status changes land clearly, nothing floats or glows"
+  background: "#FAF6EC"
+  ink: "#1C241E"
+  accent: "#0B6B4F"
+  font: "Verdana, sans-serif"
+  skin: editorial
+  native_override: true
+}
+
+surface ClinicSurface {
+  journeys: [ClinicReferral, OfflineClinicReferral, PatientConsent]
+  design: ReferralDesign
+  actors: [ClinicClinician, Patient]
+}
+
+surface HospitalSurface {
+  journeys: [HospitalAcceptance]
+  design: ReferralDesign
+  actors: [HospitalCoordinator]
+}
+
+surface DispatchSurface {
+  journeys: [AmbulanceDispatch]
+  design: ReferralDesign
+  actors: [AmbulanceDispatcher, AmbulanceCrew]
+}
+
+surface CoordinatorSurface {
+  journeys: [SettlementAndDispute, CoordinatorOversight, NetworkSetup, NetworkAdministration]
+  design: ReferralDesign
+  actors: [Coordinator, Auditor, Patient, AmbulanceDispatcher]
+}
+
+policy Money {
+  rule: "every money movement is audited and idempotent; amounts are exact minor units in the network currency once chosen; deposit and fee terms are stored on the referral record and gates read the stored terms, never caller-declared figures; emergency referrals store a zero deposit requirement; fee splits use the stored per-referral percentages and must sum to exactly 100"
+}
+
+policy Access {
+  rule: "patients see only their own referrals, mandates, deposits and disputes; clinics see referrals they made; hospitals see referrals sent to them; crews see assigned transports; coordinators see the network; auditors are read-only"
+}
+
+policy Audit {
+  rule: "every operation is audited automatically with actor, inputs, outcome and refusal reason; money refusals write nothing but are still audited; reversed records stay in the trail as voided, never deleted"
+}
+
+policy EmergencyAccess {
+  rule: "an emergency referral is never delayed for money: its deposit requirement is stored as zero on the record, dispatch passes the deposit gate with no deposit, and offline emergencies dispatch by phone or radio and are recorded on reconnect"
+}
+
+consent PatientMoneyConsent {
+  actor: Patient
+  operations: [RecordDeposit, DispatchAmbulance, SettleReferralFees]
+  limits: "each ConsentMandate record stores the patient-chosen per-transaction limit, cumulative total limit and expiry date; mandate money rules enforce all three at every money movement; revocable any time; the product assumes no limit figure of its own"
+}
+
+consent PatientNotificationConsent {
+  actor: Patient
+  operations: [DispatchAmbulance, MarkArrivedAtPatient]
+  limits: "transport status notifications only, no marketing; revocable any time"
+}
+
+workflow ReferralToSettlement {
+  trigger: "referral submitted by a clinic"
+  steps: [AcceptReferral, DispatchAmbulance, MarkArrivedAtPatient, CompleteTransport, SettleReferralFees]
+  failure: "keep the referral in its current state, tell the clinic and patient honestly what failed and what happens next"
+  retry: "3 attempts with backoff for notification and sync steps; money steps are never retried automatically"
+  compensation: [CancelReferral]
+}
+
+workflow DisputeHandling {
+  trigger: "dispute raised by a patient"
+  steps: [ReviewDispute, ResolveDispute]
+  failure: "escalate to a senior coordinator and tell the patient the new timeline"
+  retry: "coordinator reminders until reviewed; no automatic resolution"
+  compensation: [EscalateDispute]
+}
+
+logic DepositRequirement {
+  input: "referral urgency and the network deposit policy"
+  output: "deposit_required_minor stored on the referral; zero for emergency referrals"
+  rule: "emergency referrals always store zero; non-emergency amounts come from the network policy in the unknown, never invented per referral by the dispatcher"
+}
+
+logic FeeSplitTerms {
+  input: "clinic, hospital and ambulance percentages agreed for one referral"
+  output: "stored clinic_pct, hospital_pct and ambulance_pct on the referral"
+  rule: "percentages are stored per referral at creation and must sum to exactly 100 before settlement; the split gate refuses any other sum"
+}
+
+logic AmbulanceAssignment {
+  input: "accepted referral, ambulance availability and base locations"
+  output: "the ambulance and crew the dispatcher assigns"
+  rule: "dispatcher chooses from available ambulances; an automated nearest-ambulance rule is an unknown until the network agrees it"
+}
+
+view CoordinatorReferralQueue {
+  entity: Referral
+  filter: "status = submitted"
+  group_by: [hospital_ref]
+  aggregate: ["count as referrals"]
+  sort: ["referrals desc"]
+  actor: Coordinator
+  empty: "no referrals waiting: new clinic submissions appear here as they sync"
+}
+
+view EmergencyReferrals {
+  entity: Referral
+  filter: "urgency = emergency"
+  group_by: [clinic_ref]
+  aggregate: ["count as emergencies"]
+  sort: ["emergencies desc"]
+  actor: Coordinator
+  empty: "no emergency referrals recorded"
+}
+
+view OutstandingDeposits {
+  entity: Referral
+  filter: "status = accepted"
+  group_by: [clinic_ref]
+  aggregate: ["sum(deposit_required_minor) as deposit_due_minor", "count as referrals"]
+  sort: ["deposit_due_minor desc"]
+  actor: Coordinator
+  empty: "no accepted referrals awaiting deposits"
+}
+
+view SettlementTotals {
+  entity: ReferralPayment
+  filter: "status = settled"
+  group_by: [referral_reference]
+  aggregate: ["sum(amount_minor) as settled_minor", "count as payments"]
+  sort: ["settled_minor desc"]
+  actor: Coordinator
+  empty: "no settlements recorded yet"
+}
+
+view DisputeQueue {
+  entity: Dispute
+  filter: "status = open"
+  group_by: [category]
+  aggregate: ["count as disputes"]
+  sort: ["disputes desc"]
+  actor: Coordinator
+  empty: "no open disputes"
+}
+
+view AmbulanceAvailabilityBoard {
+  entity: Ambulance
+  filter: "availability = available"
+  group_by: [base_ref]
+  aggregate: ["count as ambulances"]
+  sort: ["ambulances desc"]
+  actor: AmbulanceDispatcher
+  empty: "no ambulances available: show returning and out-of-service ambulances with their bases"
+}
+
+notification DispatchNotification {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: DispatchAmbulance
+  template: "Your ambulance has been dispatched for your hospital referral."
+}
+
+notification ArrivalNotification {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: MarkArrivedAtPatient
+  template: "Your ambulance crew has arrived."
+}
+
+budget RuralPerformance {
+  metric: "operation latency on rural clinic connections"
+  limit: "to be set with the rural clinic pilot"
+}
+
+unknown PaymentProvider {
+  blocks: [RecordDeposit, SettleReferralFees]
+  question: "Which payment provider moves deposit and settlement money at launch, or is recording manual and audited until one is chosen?"
+  safe_default: "manual audited recording only"
+}
+
+unknown Currency {
+  blocks: [RecordDeposit, SettleReferralFees]
+  question: "Which currency are minor-unit amounts denominated in for this network?"
+  safe_default: "no currency assumed before launch"
+}
+
+unknown DepositPolicy {
+  blocks: [CreateReferral, DispatchAmbulance]
+  question: "How is the non-emergency deposit requirement set for a referral: fixed amount, percentage of the fee, or per-clinic agreement? Emergency referrals store zero regardless."
+  safe_default: "requirement agreed and stored per referral"
+}
+
+unknown FeeTermsAuthority {
+  blocks: [CreateReferral, SettleReferralFees]
+  question: "Who sets the clinic, hospital and ambulance percentages for a referral, and are there network default percentages or is every split negotiated per referral?"
+  safe_default: "percentages agreed and stored per referral"
+}
+
+unknown RefundRoute {
+  blocks: [ReverseSettlementRecord, ResolveDispute]
+  question: "When a dispute resolution or cancellation returns deposit or fee money to the patient, which route moves it and who approves it?"
+  safe_default: "manual audited reversal only"
+}
+
+unknown OfflineSyncConflict {
+  blocks: [SubmitReferral, AcceptReferral]
+  question: "When a rural clinic syncs late and its queued referral conflicts with a coordinator or hospital change, which version wins and who reviews it?"
+  safe_default: "keep both and flag for review"
+}
+
+unknown AmbulanceAssignmentRule {
+  blocks: [DispatchAmbulance]
+  question: "Should the system auto-assign the nearest available ambulance, or does the dispatcher always choose?"
+  safe_default: "dispatcher chooses manually"
+}
+
+unknown PerformanceBudget {
+  blocks: [CreateReferral, SubmitReferral]
+  question: "What latency and daily volume must rural clinic devices and connections support?"
+  safe_default: "measure in the rural pilot first"
+}
+
+unknown DepositCreditAgainstFee {
+  blocks: [SettleReferralFees]
+  question: "Is the deposit an advance credited against the total fee at settlement, or held separately and returned? Settlement currently binds to the full stored fee total."
+  safe_default: "deposit held separately until agreed"
+}

@@ -1,0 +1,79 @@
+{
+  "author": "Whole contributors",
+  "contracts": {
+    "provides": {
+      "consents": [
+        "LocationSharing"
+      ],
+      "entities": [
+        "Courier",
+        "Delivery",
+        "Parcel"
+      ],
+      "logics": [
+        "AssignmentRule"
+      ],
+      "operations": [
+        "AssignDelivery",
+        "BookParcel",
+        "CancelDelivery",
+        "ConfirmDelivered",
+        "GoOffDuty",
+        "MarkFailed",
+        "MarkInTransit",
+        "MarkOutForDelivery",
+        "MarkPickedUp",
+        "RegisterCourier",
+        "ScheduleReturn"
+      ],
+      "policies": [
+        "Custody"
+      ],
+      "workflows": [
+        "FailedDeliveryRetry"
+      ]
+    },
+    "requires": {
+      "actors": [
+        "Courier",
+        "Customer",
+        "Dispatcher"
+      ]
+    }
+  },
+  "dependencies": [],
+  "description": "Parcel delivery lifecycle with custody handovers: Parcel, Courier and Delivery entities, booking/assignment/pickup/transit/delivered/failed/return/cancel operations, custody policy, location-sharing consent, retry workflow and assignment logic, extracted from the logistics example.",
+  "evidence": {
+    "checker": {
+      "codes": [],
+      "errors": 0,
+      "warnings": 0
+    },
+    "host": "registry-host/1",
+    "simulator": {
+      "passed": 47,
+      "total": 47
+    }
+  },
+  "files": [
+    {
+      "bytes": 988,
+      "path": "README.md",
+      "sha256": "7395db525296218d8fc3684b4390ec586623ef851f5fe4b3f8ed7907bb425a2c"
+    },
+    {
+      "bytes": 7746,
+      "path": "fragment.whole",
+      "sha256": "cea4da5584673a63fdc76a20e672cb0890d100fe4eb539bf79f267b16a99d54b"
+    }
+  ],
+  "license": "Apache-2.0",
+  "name": "tracking",
+  "provenance": {
+    "algorithm": "sha256",
+    "content_hash": "ebc70cac411426970dbf88b8e7a3391378b0d87d66b3e4fb63bb739ab98d7a32",
+    "covers": "fragment.whole bytes + NUL + canonical JSON of manifest without provenance"
+  },
+  "schema": "whole-capability/1",
+  "version": "1.0.0"
+}

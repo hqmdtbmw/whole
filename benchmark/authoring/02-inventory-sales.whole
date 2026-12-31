@@ -1,0 +1,331 @@
+# CornerStock — inventory and sales for one small retail shop.
+# Offline decision, stated in the product: cash sales are recorded
+# locally at the counter and reconciled on reconnect; card payment is
+# refused honestly while offline, with cash offered instead.
+
+product CornerStock {
+  outcome: "The owner tracks stock and the cashier sells from one place, online or offline, with every sale and payment audited and stock that never lies."
+  non_goals: [marketplace, multi_branch, delivery_logistics, native_mobile_apps]
+  targets: [web, server, agent_mcp]
+}
+
+actor Cashier
+actor Owner extends Cashier
+actor Customer
+actor RestockAgent
+
+entity Product {
+  fields: [sku: Text unique, name: Text required, price: Money, stock: Quantity, low_stock_threshold: Quantity, status: Status]
+  lifecycle: [active, low_stock, out_of_stock, archived]
+  invariant: "sku is unique across the catalogue"
+  invariant: "stock never goes below zero"
+  invariant: "price never negative"
+  invariant: "stock at or below low_stock_threshold is shown as low stock before the counter runs out, and stock of zero is shown as out of stock"
+  invariant: "archiving a product never deletes or changes past sales that reference it"
+  privacy: "catalogue, price and stock visible to Owner and Cashier; customers see name, price and availability only"
+}
+
+entity Sale {
+  fields: [id: Id unique, customer: Customer, cashier: Cashier, sku: Text, quantity: Quantity, unit_price: Money, total: Money, status: Status, placed_on: Date]
+  lifecycle: [placed, payment_failed, paid, refunded, cancelled]
+  invariant: "id is unique"
+  invariant: "total never negative"
+  invariant: "unit_price and total are locked once the sale is placed, whatever the catalogue price does later"
+  invariant: "a sale is only placed when quantity is at most the stock on hand, so air is never sold"
+  privacy: "visible to Owner and Cashier, and to the Customer who made the purchase and no other customer"
+}
+
+entity Payment {
+  fields: [id: Id unique, sale: Sale, amount: Money, method: Text, idempotency_key: Text unique, status: Status]
+  lifecycle: [pending, failed, succeeded, refunded]
+  invariant: "id is unique"
+  invariant: "idempotency_key is unique, so a retried payment never charges twice"
+  invariant: "amount never negative"
+  invariant: "at most one succeeded payment settles a sale"
+  privacy: "visible to Owner and Cashier, and to the Customer who paid and no other customer"
+}
+
+entity Refund {
+  fields: [id: Id unique, sale: Sale, amount: Money, reason: Text, idempotency_key: Text unique, status: Status]
+  lifecycle: [requested, approved, completed, rejected]
+  invariant: "id is unique"
+  invariant: "idempotency_key is unique, so a retried refund never pays out twice"
+  invariant: "amount never negative"
+  invariant: "refund amount never exceeds the total of the sale it refunds"
+  privacy: "visible to Owner, and to the Customer who received the refund and no other customer"
+}
+
+entity Receipt {
+  fields: [id: Id unique, sale: Sale, customer: Customer, total: Money, issued_on: Date, status: Status]
+  lifecycle: [issued, reissued, voided]
+  invariant: "id is unique"
+  invariant: "total never negative"
+  invariant: "receipt total equals the locked total of its sale"
+  privacy: "visible to Owner and Cashier, and to the Customer named on it and no other customer"
+}
+
+entity AuditEntry {
+  fields: [id: Id unique, actor_name: Text, action: Text, subject: Text, amount: Money optional, recorded_on: Date, status: Status]
+  lifecycle: [recorded, reviewed]
+  invariant: "id is unique"
+  invariant: "audit entries are append-only and are never edited or deleted"
+  privacy: "visible to Owner only"
+}
+
+operation AddProduct {
+  actor: Owner
+  input: [sku: Text, name: Text, price: Money, stock: Quantity, low_stock_threshold: Quantity]
+  effect: "create Product with status active"
+  failure: "DuplicateSku: show the existing product with that SKU and offer to edit or restock it instead of creating a second one"
+  offline: "queue the new product locally and sync it on reconnect; it can be sold at this counter meanwhile"
+}
+
+operation EditProduct {
+  actor: Owner
+  input: [sku: Text, name: Text, low_stock_threshold: Quantity]
+  effect: "set Product.name to name where sku = sku; set Product.low_stock_threshold to low_stock_threshold where sku = sku"
+  failure: "ProductNotFound: show the catalogue search and offer to add the product instead"
+  offline: "queue the edit locally and sync it on reconnect; past sales are never rewritten"
+}
+
+operation ChangePrice {
+  actor: Owner
+  input: [sku: Text, price: Money]
+  effect: "set Product.price to price where sku = sku"
+  requires: "Owner authority; the new price applies to future sales only and never changes a placed sale"
+  failure: "ProductNotFound: show the catalogue search and offer to add the product instead of guessing a price"
+  offline: "queue the price change locally with its audit entry and sync on reconnect; sales already placed keep their locked price"
+}
+
+operation AdjustStock {
+  actor: Owner
+  input: [sku: Text, stock: Quantity]
+  effect: "set Product.stock to stock where sku = sku"
+  requires: "Owner authority and a stocktake reason recorded in the audit trail"
+  failure: "NegativeStock: refuse a count below zero and offer a recount of the shelf instead"
+  offline: "queue the counted stock locally with its audit entry and reconcile against sales on reconnect"
+}
+
+operation RestockProduct {
+  actor: Owner
+  input: [sku: Text, quantity: Quantity]
+  effect: "increment Product.stock by quantity where sku = sku"
+  failure: "ProductNotFound: show the catalogue search and offer to add the product before restocking it"
+  offline: "queue the restock locally so the shelf count stays true at this counter, and sync on reconnect"
+}
+
+operation RestockWithConsent {
+  actor: RestockAgent
+  input: [sku: Text, quantity: Quantity, spend: Money]
+  effect: "increment Product.stock by quantity where sku = sku"
+  requires: "an active RestockConsent from the Owner, spend within its cap, consent not expired and not revoked"
+  failure: "ConsentExceeded: refuse the restock, tell the Owner which limit was hit, and offer a smaller restock within the cap"
+  offline: "refuse honestly while offline because consent and the spending cap cannot be checked; the Owner can restock at the counter instead"
+}
+
+operation ArchiveProduct {
+  actor: Owner
+  input: [sku: Text]
+  effect: "move Product to archived where sku = sku"
+  requires: "Owner authority; archiving hides the product from selling and never breaks past sales history"
+  failure: "AlreadyArchived: show the archived product and its past sales, and offer to add a replacement product"
+  offline: "queue the archive locally; the product stops selling at this counter at once and syncs on reconnect"
+}
+
+operation SellItem {
+  actor: Cashier
+  input: [sku: Text, customer: Customer, cashier: Cashier, quantity: Quantity, unit_price: Money, total: Money]
+  effect: "create Sale with status placed; decrement Product.stock by quantity where sku = sku"
+  requires: "Product status active and quantity at most stock on hand; unit_price is copied from the catalogue price and total is locked at placement"
+  failure: "OutOfStock: refuse to sell air, show how many are actually on the shelf, and offer that quantity, a substitute product, or a restock alert to the Owner"
+  offline: "sell now for cash: decrement local stock, record the sale and its audit entry locally, and reconcile on reconnect"
+}
+
+operation TakePayment {
+  actor: Cashier
+  input: [sale: Sale, amount: Money, method: Text, idempotency_key: Text]
+  effect: "create Payment with status succeeded; move Sale to paid where id = sale"
+  requires: "Sale status placed or payment_failed and amount equals the locked Sale total"
+  failure: "PaymentFailed: the sale stays placed and unpaid, stock stays reserved for it, and the cashier is offered a retry with the same idempotency key or another payment method, never a second charge"
+  offline: "take cash and record it locally for reconciliation; refuse card payment honestly while offline and offer cash instead"
+}
+
+operation RetryPayment {
+  actor: Cashier
+  input: [sale: Sale, payment: Payment, method: Text, idempotency_key: Text]
+  effect: "set Payment.method to method where idempotency_key = idempotency_key; move Payment to succeeded where idempotency_key = idempotency_key; move Sale to paid where id = sale"
+  requires: "the same idempotency_key as the failed attempt, so the retry settles the original payment and never charges twice"
+  failure: "PaymentFailedAgain: keep the sale placed and unpaid, show the failure reason, and offer another method or cancelling the sale with the Owner"
+  offline: "retry cash recording locally for reconciliation; card retry waits for network and the sale stays honestly unpaid until then"
+}
+
+operation RefundSale {
+  actor: Owner
+  input: [sale: Sale, amount: Money, reason: Text, idempotency_key: Text]
+  effect: "create Refund with status approved; move Sale to refunded where id = sale"
+  requires: "Owner authority; amount at most the locked Sale total; every refund is audited"
+  failure: "RefundExceedsSale: refuse the amount, show the locked sale total, and offer a refund up to that total instead"
+  offline: "record the approved cash refund locally with its audit entry and reconcile on reconnect; card refunds wait for network"
+}
+
+operation IssueReceipt {
+  actor: Cashier
+  input: [sale: Sale, customer: Customer, total: Money]
+  effect: "create Receipt with status issued"
+  requires: "Sale status paid and receipt total equals the locked Sale total"
+  failure: "SaleNotPaid: show the unpaid sale and offer to take payment first, never issue a receipt for money not taken"
+  offline: "issue the receipt from the local sale record at once and sync it on reconnect"
+}
+
+operation ViewMyPurchases {
+  actor: Customer
+  input: [customer: Customer]
+  effect: "read Sale and Receipt records belonging to customer only"
+  requires: "the signed-in customer matches customer; no customer can read another customer's purchases"
+  failure: "NoPurchasesYet: show an empty purchase history with an invitation to visit the shop, never another customer's sales"
+  offline: "show the customer's cached receipts read-only and say they refresh on reconnect"
+}
+
+journey ManageCatalogue {
+  steps: [catalogue_list, AddProduct, EditProduct, ChangePrice, AdjustStock, ArchiveProduct, catalogue_saved]
+  empty: "catalogue empty: offer to add the first product with its SKU, price and stock on hand"
+  error: "duplicate SKU or missing product: show the existing product and offer to edit or restock it"
+  offline: "edit the local catalogue, queue every change with its audit entry, and sync on reconnect"
+}
+
+journey SellAtCounter {
+  steps: [browse_catalogue, check_stock, SellItem, TakePayment, IssueReceipt, receipt_screen]
+  empty: "catalogue empty: tell the cashier no products exist yet and offer the Owner catalogue screen to add the first product"
+  error: "item out of stock: show the true shelf count and offer the available quantity, a substitute, or a restock alert; payment failure offers retry or another method"
+  offline: "sell for cash now from local stock, issue the receipt, and reconcile sale, payment and audit entries on reconnect; card is refused honestly"
+}
+
+journey PayForSale {
+  steps: [payment_screen, TakePayment, RetryPayment, IssueReceipt, receipt_screen]
+  empty: "no sale awaiting payment: offer to start a new sale at the counter"
+  error: "payment failed: the sale stays placed and unpaid; offer retry with the same idempotency key or another method, never a second charge"
+  offline: "take and record cash locally for reconciliation; refuse card honestly and offer cash instead"
+}
+
+journey RefundCustomer {
+  steps: [sale_history, RefundSale, refund_confirmation]
+  empty: "no sales to refund: show that plainly and offer to search by receipt instead"
+  error: "refund above the locked sale total: refuse it, show the sale total, and offer a refund up to that total"
+  offline: "record the Owner-approved cash refund locally and reconcile on reconnect; card refunds wait for network"
+}
+
+journey ReviewStock {
+  steps: [stock_dashboard, low_stock_list, RestockProduct, ArchiveProduct, stock_saved]
+  empty: "no products yet: offer to add the first product before there is stock to review"
+  error: "stock count disagrees with the shelf: offer an Owner stocktake adjustment with an audited reason, never a silent edit"
+  offline: "show local stock with low-stock and out-of-stock badges and queue restocks and archives for sync"
+}
+
+journey ViewPurchases {
+  steps: [my_purchases, ViewMyPurchases, receipt_detail]
+  empty: "no purchases yet: show an empty history and invite the customer to visit the shop"
+  error: "receipt not found: offer to search the customer's own receipts by date, never show another customer's purchase"
+  offline: "show cached receipts read-only and say they refresh on reconnect"
+}
+
+journey AgentRestock {
+  steps: [stock_alert, RestockWithConsent, restock_confirmation]
+  empty: "nothing below its low-stock threshold: show that stock is healthy and no restock is needed"
+  error: "consent cap reached or consent revoked: refuse the restock, tell the Owner, and offer a smaller restock within the cap"
+  offline: "refuse honestly because consent and the spending cap cannot be checked offline; the Owner can restock manually"
+}
+
+design ShopDesign {
+  palette: "warm cream ground, near-black ink text, one burnt-orange accent; bright shop daylight, never dark or moody"
+  type: "Fraunces for headlines and prices, Atkinson Hyperlegible for body and counter labels; five sizes maximum, large tap targets at the counter"
+  voice: "plain counter language, warm and direct; every label says what happens next and every refusal offers an alternative"
+  motion: "fast and physical; a confirmed sale lands with weight, stock badges change at once, nothing floats or glows"
+  background: "#FFF8E7"
+  ink: "#191410"
+  accent: "#9A3B00"
+  font: "Fraunces, Georgia, serif"
+}
+
+surface CounterSurface {
+  journeys: [SellAtCounter, PayForSale]
+  design: ShopDesign
+  actor: Cashier
+}
+
+surface OwnerSurface {
+  journeys: [ManageCatalogue, ReviewStock, RefundCustomer, SellAtCounter]
+  design: ShopDesign
+  actor: Owner
+}
+
+surface CustomerSurface {
+  journeys: [ViewPurchases]
+  design: ShopDesign
+  actor: Customer
+}
+
+surface AgentSurface {
+  journeys: [AgentRestock]
+  design: ShopDesign
+  actor: RestockAgent
+}
+
+policy Money {
+  rule: "every sale, payment and refund is recorded in the append-only audit trail; charges and refunds carry a unique idempotency key so retries never charge or pay out twice; a sale price and total are locked at placement; refunds and price changes need Owner authority"
+}
+
+policy Access {
+  rule: "Cashier sells and takes payment only; Owner manages catalogue, prices, stock, archives and refunds; Customer sees only their own purchases and receipts; RestockAgent acts only under an explicit, limited, revocable Owner consent with a spending cap; the agent interface enforces the same actor permissions as the web surfaces"
+}
+
+policy Stock {
+  rule: "stock never goes below zero and air is never sold; low-stock and out-of-stock states are visible on counter and owner surfaces before they block a sale; archiving a product preserves past sales history"
+}
+
+policy Offline {
+  rule: "offline cash sales decrement local stock, issue a receipt, and queue sale, payment and audit entries for reconciliation on reconnect; card payment is refused honestly offline with cash offered instead; nothing queued is ever deleted or double-posted"
+}
+
+consent RestockConsent {
+  actor: RestockAgent
+  operations: [RestockWithConsent]
+  limits: "spending cap 50000 minor units per restock and 200000 minor units per day; expires 30 days after the Owner grants it; the Owner can revoke it at any time and revocation takes effect immediately"
+  grantor: Owner
+}
+
+workflow PaymentRecovery {
+  trigger: "a payment attempt fails at the counter"
+  steps: [RetryPayment, IssueReceipt]
+  retry: "retry with the same idempotency key or another method, at most three attempts, never a second charge"
+  failure: "keep the sale placed and unpaid, show the failure reason, and offer another method or Owner-approved cancellation"
+  compensation: [RefundSale]
+}
+
+logic SalePricing {
+  input: [unit_price, quantity]
+  output: [total]
+  rule: "total equals unit_price multiplied by quantity; unit_price is copied from the catalogue price at placement and both stay locked for the life of the sale"
+}
+
+budget CounterLatency {
+  metric: "operation latency"
+  limit: "200ms"
+}
+
+unknown PaymentProvider {
+  blocks: [TakePayment, RetryPayment, RefundSale]
+  question: "Which card payment provider should the shop use, or is it cash-only at launch?"
+  safe_default: cash_only
+}
+
+unknown SupplierFeed {
+  blocks: [RestockWithConsent, RestockProduct]
+  question: "Does a supplier feed exist for automatic restock ordering, or does the Owner order manually?"
+  safe_default: manual_restock_only
+}
+
+unknown RefundRestock {
+  blocks: [RefundSale]
+  question: "When a sale is refunded, does the item return to the shelf automatically or only after the Owner checks it?"
+  safe_default: owner_checks_before_restock
+}

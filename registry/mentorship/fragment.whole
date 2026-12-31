@@ -1,0 +1,199 @@
+# Mentorship and practical assessment capability, extracted from
+# examples/crownry.whole (barber-training operations) and generalised
+# to any supervised practice: a trainee paired with a named mentor,
+# practical assessments passed only at the published mark with an
+# appeal path, and workplace placements whose hours are logged and
+# signed. The host owns its trainee, shop and assessor records; this
+# module references them by code.
+# Host must declare: actor Admin, actor Instructor, actor Mentor,
+# actor Trainee.
+
+entity MentorPairing {
+  fields: [pairing_reference: Text unique, trainee_code: Text, mentor_name: Text, focus: Text, sessions_held: Quantity, status: Status]
+  lifecycle: [proposed, active, paused, completed, ended]
+  invariant: "pairing_reference is unique for every mentor pairing"
+  invariant: "sessions_held never goes below zero"
+  invariant: "composite: distinct [trainee_code, mentor_name] where status in [proposed, active]"
+  privacy: "visible to the trainee, the named mentor and Admin; session notes are never shown to other trainees"
+}
+
+entity PracticalAssessment {
+  fields: [assessment_reference: Text unique, trainee_code: Text, module_code: Text, assessor_code: Text, score: Quantity, verdict: Enum[pass,retry,fail] optional, assessed_on: Date, evidence_photo: File optional, status: Status]
+  lifecycle: [scheduled, in_progress, passed, retry_required, appealed, resolved]
+  invariant: "assessment_reference is unique for every practical assessment"
+  invariant: "score never goes below zero"
+  privacy: "visible to the trainee, the assessor and Admin; evidence photos are never public and need the trainee consent declared below"
+}
+
+entity Placement {
+  fields: [placement_reference: Text unique, trainee_code: Text, shop_code: Text, mentor_name: Text, starts_on: Date, ends_on: Date, hours_logged: Quantity, required_hours: Quantity, hours_percent: Decimal, status: Status]
+  lifecycle: [offered, accepted, active, completed, declined, withdrawn]
+  invariant: "placement_reference is unique for every placement"
+  invariant: "hours_logged never goes below zero"
+  invariant: "required_hours never goes below zero"
+  invariant: "composite: distinct [trainee_code, shop_code] where status in [offered, accepted, active]"
+  privacy: "visible to the trainee, the named mentor and Admin; hours are progress, never a public ranking"
+  computed: "hours_percent = hours_logged * 100 / required_hours"
+}
+
+operation PairMentor {
+  actor: Admin
+  input: [pairing_reference: Text, trainee_code: Text, mentor_name: Text, focus: Text, sessions_held: Quantity]
+  requires: "the mentor agreed to the pairing and the focus names the skill the trainee is building next"
+  effect: "create MentorPairing with status active"
+  failure: "MentorAtCapacity: offer the next mentor with capacity, never overload one mentor with silent pairings"
+  offline: "draft the pairing offline, trainee and mentor see it only on reconnect"
+}
+
+operation RecordMentorSession {
+  actor: Mentor
+  input: [pairing: MentorPairing, pairing_reference: Text]
+  requires: "the session happened with the trainee present and one next practice step was agreed"
+  effect: "increment MentorPairing.sessions_held by 1 where pairing_reference = pairing_reference"
+  failure: "PairingEnded: the pairing is closed, ask Admin for a new pairing instead"
+  offline: "record the session on device where it happened, sync on reconnect"
+}
+
+operation EndMentorship {
+  actor: Mentor
+  input: [pairing: MentorPairing, pairing_reference: Text, reason: Text]
+  effect: "move MentorPairing to completed where pairing_reference = pairing_reference"
+  failure: "AlreadyEnded: show the closing note and stop"
+  offline: "close the pairing with the trainee present, sync on reconnect"
+}
+
+operation ScheduleAssessment {
+  actor: Instructor
+  input: [assessment_reference: Text, trainee_code: Text, module_code: Text, assessor_code: Text, score: Quantity, assessed_on: Date]
+  requires: "the trainee progress shows the required lessons attended and the assessor is not the only instructor who taught them the module"
+  effect: "create PracticalAssessment with status scheduled"
+  failure: "NotReadyYet: show the lessons still to attend and the next session, never assess an unready trainee to fill a slot"
+  offline: "hold the assessment slot on device as pending, confirm to the trainee only on reconnect"
+}
+
+operation PassAssessment {
+  actor: Instructor
+  input: [assessment: PracticalAssessment, assessment_reference: Text, score: Quantity]
+  requires: "score meets the published pass mark and the evidence photo, if any, was taken with the trainee consent"
+  effect: "move PracticalAssessment to passed where assessment_reference = assessment_reference; set PracticalAssessment.score to score where assessment_reference = assessment_reference; set PracticalAssessment.verdict to pass where assessment_reference = assessment_reference"
+  failure: "BelowPassMark: record the retry path with the exact skills to practise, never round a score up to a pass"
+  offline: "record the result with the trainee present, progress updates on reconnect"
+}
+
+operation RequireRetry {
+  actor: Instructor
+  input: [assessment: PracticalAssessment, assessment_reference: Text, score: Quantity]
+  requires: "the feedback names the exact skills to practise and the earliest retry date"
+  effect: "move PracticalAssessment to retry_required where assessment_reference = assessment_reference; set PracticalAssessment.score to score where assessment_reference = assessment_reference; set PracticalAssessment.verdict to retry where assessment_reference = assessment_reference"
+  failure: "FeedbackMissing: keep the assessment open until the trainee is told what to practise, a bare score is not feedback"
+  offline: "give the feedback in the room and record it on device, the retry date confirms on reconnect"
+}
+
+operation AppealAssessment {
+  actor: Trainee
+  input: [assessment: PracticalAssessment, assessment_reference: Text, reason: Text]
+  requires: "appeal raised within seven days with the rubric point in dispute stated plainly"
+  effect: "move PracticalAssessment to appealed where assessment_reference = assessment_reference"
+  failure: "AppealWindowClosed: the recorded result stands, Admin records the complaint and offers a fresh assessment"
+  offline: "record the appeal on device with timestamp, Admin sees it first on reconnect"
+}
+
+operation ResolveAppeal {
+  actor: Admin
+  input: [assessment: PracticalAssessment, assessment_reference: Text, decision: Text]
+  requires: "a second assessor reviewed the evidence and the decision cites the rubric point applied"
+  effect: "move PracticalAssessment to resolved where assessment_reference = assessment_reference"
+  failure: "EvidenceMissing: keep the assessment appealed and name the evidence still needed"
+  offline: "record the decision with the trainee present, publish the corrected progress on reconnect"
+}
+
+operation OfferPlacement {
+  actor: Admin
+  input: [placement_reference: Text, trainee_code: Text, shop_code: Text, mentor_name: Text, starts_on: Date, ends_on: Date, hours_logged: Quantity, required_hours: Quantity]
+  requires: "the trainee is placement-ready, the host has an open slot, and the placement terms are shown to the trainee first"
+  effect: "create Placement with status offered"
+  failure: "HostFull: offer the next host with an open place, never promise a placement that does not exist"
+  offline: "draft the offer offline, the trainee sees it only when the host confirms on reconnect"
+}
+
+operation AcceptPlacement {
+  actor: Trainee
+  input: [placement: Placement, placement_reference: Text]
+  requires: "the trainee has seen the host, mentor, dates, hours and travel expectation before accepting"
+  effect: "move Placement to accepted where placement_reference = placement_reference"
+  failure: "OfferExpired: show the next open placement places, never pressure a trainee into an expired offer"
+  offline: "accept on device with timestamp, the host confirms the place on reconnect"
+}
+
+operation StartPlacement {
+  actor: Mentor
+  input: [placement: Placement, placement_reference: Text]
+  requires: "the trainee arrived for the first shift and the mentor walked them through host rules and safety"
+  effect: "move Placement to active where placement_reference = placement_reference"
+  failure: "TraineeAbsent: keep the placement accepted and agree a new start date with the trainee and Admin"
+  offline: "start the placement on site and record it on device, sync on reconnect"
+}
+
+operation LogPlacementHours {
+  actor: Trainee
+  input: [placement: Placement, placement_reference: Text, hours: Quantity]
+  requires: "hours were worked under the named mentor and are logged the same week"
+  effect: "increment Placement.hours_logged by hours where placement_reference = placement_reference"
+  failure: "PlacementNotActive: hours count only inside an active placement, talk to the mentor and Admin"
+  offline: "log hours on device on site, the mentor confirms them on reconnect"
+}
+
+operation CompletePlacement {
+  actor: Mentor
+  input: [placement: Placement, placement_reference: Text]
+  requires: "required hours are logged and the mentor signed the final skills checklist with the trainee"
+  effect: "move Placement to completed where placement_reference = placement_reference"
+  failure: "HoursOutstanding: show the hours still to log and agree the remaining shifts"
+  offline: "complete on site with the trainee present, eligibility updates on reconnect"
+}
+
+policy AssessmentIntegrity {
+  rule: "a pass stands only at or above the published pass mark with the rubric cited; the assessor is never the only instructor who taught the module; appeals get a second assessor; every correction keeps the original record visible to Admin"
+}
+
+policy PlacementConduct {
+  rule: "placements happen only with registered hosts under a named mentor; hours are signed only for shifts actually worked; a trainee can decline or leave a placement without losing proven modules; host feedback never changes an assessment score"
+}
+
+consent EvidencePhotoConsent {
+  actor: Trainee
+  operations: [PassAssessment, RequireRetry]
+  limits: "assessment evidence photos of the trainee work only, kept with the assessment record, never public, never used in marketing without a separate written consent"
+  revocable: "Trainee can withdraw photo consent at any time and the photos are removed from the record, the score and rubric note remain"
+}
+
+consent PlacementSharingConsent {
+  actor: Trainee
+  operations: [OfferPlacement, AcceptPlacement]
+  limits: "trainee name, proven modules and placement hours shared with the named host and mentor only, for the placement dates only"
+  revocable: "Trainee can withdraw before the placement starts and the offer is cancelled with no penalty to proven modules"
+}
+
+workflow AssessmentAppeal {
+  trigger: "a trainee appeals a practical assessment result"
+  steps: [notify_admin, ResolveAppeal, publish_corrected_progress]
+  failure: "evidence missing or second assessor unavailable: the assessment stays appealed and the trainee keeps their retry place"
+  retry: "remind the second assessor once within three days, then Admin decides from the rubric and evidence"
+  compensation: "a wrongly recorded result is corrected through ResolveAppeal with the original record kept for audit"
+}
+
+workflow PlacementMatching {
+  trigger: "a trainee becomes placement-ready"
+  steps: [find_open_host_slots, OfferPlacement, AcceptPlacement, StartPlacement]
+  failure: "no host has an open place: the trainee keeps practising and stays first in line, never promised a phantom placement"
+  retry: "re-match weekly as host slots open, trainee preference for area and mentor considered every round"
+  compensation: "a placement that collapses through no fault of the trainee returns them to the front of the matching queue with hours already logged kept"
+}
+
+logic PlacementMatchingRule {
+  input: [placement_ready_trainees, open_host_slots, trainee_area_preference, mentor_focus]
+  output: [placement_offers]
+  rule: "match placement-ready trainees to open host places by area preference and mentor focus, longest-waiting trainee first, never exceed a host placement slots"
+  complexity: "O(n^2)"
+  contract: [deterministic, terminates, pure]
+}

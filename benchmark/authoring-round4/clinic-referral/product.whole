@@ -1,0 +1,451 @@
+product ClinicReferralNetwork {
+  outcome: "A clinician refers a patient, the receiving hospital decides, an ambulance delivers the patient, and billing follows the stored terms."
+  non_goals: [diagnosis, treatment_planning, hospital_bed_management]
+  targets: [web, android, agent_mcp]
+}
+
+actor Clinician
+actor Dispatcher
+actor Driver
+actor HospitalAdmin
+actor Patient
+
+entity Referral {
+  fields: [referral_reference: Text unique, patient_reference: Text, patient_name: Text private, patient_phone: Phone private, referring_clinician: Text, receiving_hospital: Text, urgency: Enum[emergency, urgent, routine], reason: Text private, clinical_notes: Text private optional, decision_reason: Text optional, deposit_required_minor: Money nonneg optional, bill_amount_minor: Money nonneg optional, status: Status]
+  lifecycle: [created, accepted, rejected, dispatched, delivered, billed, closed]
+  invariant: "deposit_required_minor is never negative"
+  invariant: "bill_amount_minor is never negative"
+  privacy: "visible to the referring clinician, the receiving hospital admin, the assigned dispatcher and driver, and the patient it names"
+}
+
+entity ReferralDeposit {
+  fields: [deposit_reference: Text unique, referral_reference: Text, payer_reference: Text, amount_minor: Money nonneg, status: Status]
+  lifecycle: [pending, confirmed, failed, refunded]
+  invariant: "amount_minor is never negative"
+  privacy: "visible to the payer, the patient, and the receiving hospital admin"
+}
+
+entity AmbulanceTrip {
+  fields: [trip_reference: Text unique, referral_reference: Text, driver_reference: Text, ambulance_reference: Text, status: Status]
+  lifecycle: [assigned, en_route, arrived, patient_loaded, delivered, cancelled]
+  invariant: "composite: distinct [referral_reference] where status in [assigned, en_route, arrived, patient_loaded]"
+  privacy: "visible to the dispatcher, the assigned driver, the referring clinician, the receiving hospital admin, and the patient"
+}
+
+entity ReferralBill {
+  fields: [bill_reference: Text unique, referral_reference: Text, amount_minor: Money nonneg, amount_paid_minor: Money nonneg optional, status: Status]
+  lifecycle: [issued, paid, overdue, cancelled]
+  invariant: "composite: distinct [referral_reference] where status in [issued, paid]; bounded amount_paid_minor <= amount_minor"
+  privacy: "visible to the patient and the receiving hospital admin"
+}
+
+entity BillPayment {
+  fields: [payment_reference: Text unique, bill_reference: Text, referral_reference: Text, patient_reference: Text, amount_minor: Money nonneg, status: Status]
+  lifecycle: [completed, failed, refunded]
+  invariant: "amount_minor is never negative"
+  privacy: "visible to the patient and the receiving hospital admin"
+}
+
+entity PaymentMandate {
+  fields: [mandate_reference: Text unique, patient_reference: Text, scope: Text, per_transaction_limit_minor: Money nonneg, total_limit_minor: Money nonneg, expires_on: Date, status: Status]
+  lifecycle: [active, revoked, expired]
+  invariant: "per_transaction_limit_minor is never negative"
+  invariant: "total_limit_minor is never negative"
+  privacy: "visible to the patient who granted it and the receiving hospital admin"
+}
+
+entity NotificationConsent {
+  fields: [consent_reference: Text unique, patient_reference: Text, channel: Enum[sms, push, voice_call], status: Status]
+  lifecycle: [granted, revoked]
+  invariant: "composite: distinct [patient_reference, channel] where status in [granted]"
+  privacy: "visible to the patient who granted it"
+}
+
+operation CreateReferral {
+  actor: Clinician
+  input: [referral_reference: Text, patient_reference: Text, patient_name: Text, patient_phone: Phone, referring_clinician: Text, receiving_hospital: Text, urgency: Enum[emergency, urgent, routine], reason: Text, clinical_notes: Text]
+  effect: "create Referral with status created"
+  failure: "ReferralReferenceTaken: show the existing referral and offer to open it instead of duplicating it"
+  offline: "queue on the clinician device with its referral_reference and sync on reconnect; show queued, never pretend the hospital has it"
+}
+
+operation AcceptReferral {
+  actor: HospitalAdmin
+  input: [referral_reference: Text, decision_reason: Text, deposit_required_minor: Money, bill_amount_minor: Money]
+  requires: "the referral is created and undecided; emergency terms set deposit_required_minor to zero, non-emergency terms set a positive deposit_required_minor; both amounts are the stored terms every later money gate reads"
+  effect: "move Referral to accepted where referral_reference = referral_reference; set Referral.decision_reason = decision_reason where referral_reference = referral_reference; set Referral.deposit_required_minor = deposit_required_minor where referral_reference = referral_reference; set Referral.bill_amount_minor = bill_amount_minor where referral_reference = referral_reference"
+  failure: "ReferralAlreadyDecided: show the recorded decision and its reason, offer to contact the referring clinician"
+  offline: "queue on the hospital device and sync on reconnect; the decision is not final until sync confirms no earlier decision"
+}
+
+operation RejectReferral {
+  actor: HospitalAdmin
+  input: [referral_reference: Text, decision_reason: Text]
+  requires: "the referral is created and undecided, and decision_reason is recorded for the referring clinician and patient"
+  effect: "move Referral to rejected where referral_reference = referral_reference; set Referral.decision_reason = decision_reason where referral_reference = referral_reference"
+  failure: "ReferralAlreadyDecided: show the recorded decision and its reason, offer to contact the referring clinician"
+  offline: "queue on the hospital device and sync on reconnect; the decision is not final until sync confirms no earlier decision"
+}
+
+operation PayDeposit {
+  actor: Patient
+  input: [deposit_reference: Text, referral_reference: Text, payer_reference: Text, amount_minor: Money]
+  requires: "the referral is accepted and non-emergency, so its stored deposit_required_minor is positive"
+  effect: "create ReferralDeposit with status confirmed"
+  failure: "DepositAmountMismatch: show the stored deposit amount from the referral terms and offer to pay exactly that amount"
+  offline: "refuse to confirm a deposit offline; queue the intent only and confirm payment on reconnect, never dispatch on an unconfirmed deposit"
+  money: "equals amount=amount_minor entity=Referral ref=referral_reference field=deposit_required_minor"
+}
+
+operation DispatchAmbulance {
+  actor: Dispatcher
+  input: [trip_reference: Text, referral_reference: Text, driver_reference: Text, ambulance_reference: Text]
+  requires: "the referral is accepted; emergency referrals carry stored deposit_required_minor of zero and dispatch immediately, non-emergency referrals dispatch only after confirmed deposits reach the stored amount"
+  effect: "create AmbulanceTrip with status assigned; move Referral to dispatched where referral_reference = referral_reference"
+  failure: "DepositNotConfirmed: show the stored deposit required and the confirmed total, offer to notify the patient to complete the deposit"
+  offline: "queue the dispatch on the dispatcher device and sync on reconnect; an emergency dispatch queued offline is flagged urgent on sync, never silently dropped"
+  money: "deposit entity=ReferralDeposit ref=referral_reference reference_field=referral_reference amount_field=amount_minor required_entity=Referral required_ref=referral_reference required_field=deposit_required_minor accepted=[confirmed]"
+}
+
+operation MarkEnRoute {
+  actor: Driver
+  input: [trip_reference: Text]
+  effect: "move AmbulanceTrip to en_route where trip_reference = trip_reference"
+  failure: "TripNotAssigned: show the current trip status and offer to contact the dispatcher"
+  offline: "queue the status change on the driver device with its timestamp and sync on reconnect in order"
+}
+
+operation MarkArrived {
+  actor: Driver
+  input: [trip_reference: Text]
+  effect: "move AmbulanceTrip to arrived where trip_reference = trip_reference"
+  failure: "TripNotEnRoute: show the current trip status and offer to contact the dispatcher"
+  offline: "queue the status change on the driver device with its timestamp and sync on reconnect in order"
+}
+
+operation MarkPatientLoaded {
+  actor: Driver
+  input: [trip_reference: Text]
+  effect: "move AmbulanceTrip to patient_loaded where trip_reference = trip_reference"
+  failure: "TripNotArrived: show the current trip status and offer to contact the dispatcher"
+  offline: "queue the status change on the driver device with its timestamp and sync on reconnect in order"
+}
+
+operation MarkDelivered {
+  actor: Driver
+  input: [trip_reference: Text, referral_reference: Text]
+  effect: "move AmbulanceTrip to delivered where trip_reference = trip_reference; move Referral to delivered where referral_reference = referral_reference"
+  failure: "PatientNotLoaded: show the current trip status and offer to contact the dispatcher"
+  offline: "queue the delivery on the driver device with its timestamp and sync on reconnect; billing waits for the synced delivery"
+}
+
+operation IssueBill {
+  actor: HospitalAdmin
+  input: [bill_reference: Text, referral_reference: Text, amount_minor: Money]
+  requires: "the referral is delivered, and amount_minor equals the bill_amount_minor stored in the referral terms at acceptance"
+  effect: "create ReferralBill with status issued; move Referral to billed where referral_reference = referral_reference"
+  failure: "BillAmountMismatch: show the stored bill amount from the referral terms and offer to issue exactly that amount"
+  offline: "queue the bill on the hospital device and sync on reconnect; the patient is not charged from a queued bill"
+  money: "equals amount=amount_minor entity=Referral ref=referral_reference field=bill_amount_minor"
+}
+
+operation PayBill {
+  actor: Patient
+  input: [payment_reference: Text, bill_reference: Text, referral_reference: Text, patient_reference: Text, mandate_reference: Text, amount_minor: Money, today: Date]
+  effect: "create BillPayment with status completed; move ReferralBill to paid where bill_reference = bill_reference; set ReferralBill.amount_paid_minor = amount_minor where bill_reference = bill_reference; move Referral to closed where referral_reference = referral_reference"
+  failure: "MandateOrAmountRefused: show whether the amount differs from the bill or the mandate is expired, revoked, or over its limit, and offer to grant a new mandate"
+  offline: "refuse to take payment offline; queue the intent only and confirm on reconnect, never mark a bill paid from a queued intent"
+  money: "equals amount=amount_minor entity=ReferralBill ref=bill_reference field=amount_minor"
+  money: "mandate entity=PaymentMandate ref=mandate_reference actor=patient_reference amount=amount_minor operation=pay_bill actor_field=patient_reference operation_field=scope limit_field=per_transaction_limit_minor expires_field=expires_on today=today active=[active]"
+}
+
+operation GrantNotificationConsent {
+  actor: Patient
+  input: [consent_reference: Text, patient_reference: Text, channel: Enum[sms, push, voice_call]]
+  effect: "create NotificationConsent with status granted"
+  failure: "ConsentAlreadyGranted: show the existing granted channel and offer to revoke it instead"
+  offline: "queue the grant on the patient device and sync on reconnect; notifications start only after the synced grant"
+}
+
+operation RevokeNotificationConsent {
+  actor: Patient
+  input: [consent_reference: Text]
+  effect: "move NotificationConsent to revoked where consent_reference = consent_reference"
+  failure: "ConsentNotGranted: show the current consent status and offer to grant consent instead"
+  offline: "queue the revocation on the patient device and sync on reconnect; the device stops showing notifications immediately"
+}
+
+operation GrantPaymentMandate {
+  actor: Patient
+  input: [mandate_reference: Text, patient_reference: Text, scope: Text, per_transaction_limit_minor: Money, total_limit_minor: Money, expires_on: Date]
+  requires: "scope names the operations covered, for example pay_bill; the patient sets the per-transaction limit, total limit, and expiry"
+  effect: "create PaymentMandate with status active"
+  failure: "MandateReferenceTaken: show the existing mandate and offer to revoke it before granting a replacement"
+  offline: "queue the grant on the patient device and sync on reconnect; no payment may use the mandate until the synced grant exists"
+}
+
+operation RevokePaymentMandate {
+  actor: Patient
+  input: [mandate_reference: Text]
+  effect: "move PaymentMandate to revoked where mandate_reference = mandate_reference"
+  failure: "MandateNotActive: show the current mandate status and offer to grant a new mandate instead"
+  offline: "queue the revocation on the patient device and sync on reconnect; the device blocks further mandate payments immediately"
+}
+
+journey ClinicianReferral {
+  steps: [referral_form, CreateReferral, referral_status]
+  empty: "no referrals yet: explain what a referral needs and offer to create the first one"
+  error: "referral refused: show the reason and the recorded decision, offer to refer to another hospital"
+  offline: "complete the form offline, queue the referral, and show it as queued until sync confirms the hospital received it"
+}
+
+journey HospitalDecision {
+  steps: [pending_referrals, AcceptReferral, decision_confirmation]
+  empty: "no pending referrals: show that the queue is clear and when it last synced"
+  error: "decision refused: show the earlier recorded decision and reason, offer to contact the referring clinician"
+  offline: "review cached referrals offline, queue the decision, and mark it unconfirmed until sync"
+}
+
+journey HospitalRejection {
+  steps: [pending_referrals, RejectReferral, decision_sent]
+  empty: "no pending referrals: show that the queue is clear and when it last synced"
+  error: "rejection refused: show the earlier recorded decision and reason, offer to contact the referring clinician"
+  offline: "review cached referrals offline, queue the rejection with its reason, and mark it unconfirmed until sync"
+}
+
+journey PatientJourney {
+  steps: [GrantNotificationConsent, GrantPaymentMandate, PayDeposit, track_ambulance, PayBill, receipt]
+  empty: "no referral for this patient yet: explain that the clinician creates the referral and offer to grant notification consent meanwhile"
+  error: "payment refused: show the stored amount or mandate problem in plain words and offer the exact next step"
+  offline: "show the last synced status and queued intents; payments confirm only on reconnect"
+}
+
+journey DispatchAndDelivery {
+  steps: [DispatchAmbulance, MarkEnRoute, MarkArrived, MarkPatientLoaded, MarkDelivered, delivery_confirmation]
+  empty: "no accepted referrals waiting: show that no ambulance is needed right now and when the queue last synced"
+  error: "dispatch refused: show the stored deposit required and confirmed total, offer to notify the patient"
+  offline: "driver status changes queue on device in order and sync on reconnect; dispatch queues flagged by urgency"
+}
+
+journey BillingJourney {
+  steps: [delivered_referrals, IssueBill, bill_sent]
+  empty: "no delivered referrals awaiting a bill: show that billing is up to date"
+  error: "bill refused: show the stored bill amount from the referral terms and offer to issue exactly that amount"
+  offline: "queue the bill and mark it unconfirmed until sync; the patient is never charged from a queued bill"
+}
+
+design ClinicDesign {
+  palette: "clean white ground, deep ink text, one teal accent; bright clinical daylight, urgency shown by label and weight, never by alarm colour alone"
+  type: "one strong grotesque for headlines, one readable sans for body; five sizes maximum, large tap targets for drivers"
+  voice: "direct and calm; every status says what happened and what happens next, no hype"
+  motion: "fast and physical; status changes land with weight, nothing floats or glows"
+  background: "#FFFFFF"
+  ink: "#14201C"
+  accent: "#0B6B4F"
+  font: "Atkinson Hyperlegible, sans-serif"
+  skin: technical
+  native_override: true
+}
+
+surface ClinicianApp {
+  journeys: [ClinicianReferral]
+  design: ClinicDesign
+  actors: [Clinician]
+}
+
+surface HospitalConsole {
+  journeys: [HospitalDecision, HospitalRejection, BillingJourney]
+  design: ClinicDesign
+  actors: [HospitalAdmin]
+}
+
+surface DispatchConsole {
+  journeys: [DispatchAndDelivery]
+  design: ClinicDesign
+  actors: [Dispatcher, Driver]
+}
+
+surface PatientApp {
+  journeys: [PatientJourney]
+  design: ClinicDesign
+  actors: [Patient]
+}
+
+view PendingReferrals {
+  entity: Referral
+  filter: "status = created"
+  actor: HospitalAdmin
+  empty: "no pending referrals: the queue is clear"
+}
+
+view AmbulanceStatus {
+  entity: AmbulanceTrip
+  actor: Dispatcher
+  empty: "no ambulance trips yet: accepted referrals will appear here when dispatched"
+}
+
+view BillingSummary {
+  entity: ReferralBill
+  aggregate: ["count as bills", "sum(amount_minor) as total_billed_minor", "sum(amount_paid_minor) as total_paid_minor"]
+  actor: HospitalAdmin
+  empty: "no bills issued yet: delivered referrals will appear here once billed"
+}
+
+consent PatientMoneyConsent {
+  actor: Patient
+  operations: [PayDeposit, PayBill, GrantPaymentMandate, RevokePaymentMandate]
+  limits: "deposit and bill amounts must equal the stored referral terms; bill payment also needs an active mandate within its per-transaction limit and expiry; revocable any time by revoking the mandate"
+}
+
+consent PatientNotificationConsent {
+  actor: Patient
+  operations: [CreateReferral, AcceptReferral, RejectReferral, PayDeposit, DispatchAmbulance, MarkEnRoute, MarkArrived, MarkPatientLoaded, MarkDelivered, IssueBill, PayBill, GrantNotificationConsent]
+  limits: "referral status notifications only, on the granted channel, only while consent is granted; revocable any time; never marketing"
+}
+
+notification ReferralCreatedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: CreateReferral
+  template: "Your referral has been created and sent to the receiving hospital for a decision."
+}
+
+notification ReferralAcceptedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: AcceptReferral
+  template: "The receiving hospital accepted your referral. The next step is deposit or ambulance dispatch."
+}
+
+notification ReferralRejectedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: RejectReferral
+  template: "The receiving hospital could not accept your referral. Your clinician has the recorded reason."
+}
+
+notification DepositConfirmedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: PayDeposit
+  template: "Your deposit is confirmed. Your ambulance can now be dispatched."
+}
+
+notification AmbulanceDispatchedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: DispatchAmbulance
+  template: "An ambulance has been assigned to your referral."
+}
+
+notification AmbulanceEnRouteNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: MarkEnRoute
+  template: "Your ambulance is on its way."
+}
+
+notification AmbulanceArrivedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: MarkArrived
+  template: "Your ambulance has arrived."
+}
+
+notification PatientLoadedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: MarkPatientLoaded
+  template: "You are loaded in the ambulance and heading to the receiving hospital."
+}
+
+notification DeliveredNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: MarkDelivered
+  template: "You have been delivered to the receiving hospital."
+}
+
+notification BillIssuedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: IssueBill
+  template: "Your referral bill has been issued for the amount agreed in your referral terms."
+}
+
+notification BillPaidNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: PayBill
+  template: "Your referral bill is paid. Thank you."
+}
+
+notification ConsentGrantedNotice {
+  channel: sms
+  consent: PatientNotificationConsent
+  operation: GrantNotificationConsent
+  template: "You will now receive referral status notifications on this channel."
+}
+
+logic DepositRequirement {
+  input: "referral urgency and the deposit_required_minor stored in its terms at acceptance"
+  output: "emergency referrals dispatch immediately with stored deposit_required_minor of zero; urgent and routine referrals dispatch only after confirmed deposits reach the stored amount"
+  rule: "the dispatcher never declares urgency or the deposit amount at the gate; both are read from the stored referral record"
+}
+
+policy Money {
+  rule: "amounts are exact minor units in the currency chosen under the PaymentProviderAndCurrency unknown; every payment audited and idempotent; deposit before non-emergency dispatch from stored terms; bill and payment equal stored terms; bill payment gated by an active patient mandate"
+}
+
+policy Access {
+  rule: "clinicians create referrals, hospital admins decide and bill, dispatchers dispatch, drivers move trip status, patients consent and pay; each role sees only the referrals and trips it is part of"
+}
+
+policy Audit {
+  rule: "every referral decision, dispatch, driver status change, consent change, deposit, bill, and payment is recorded in the audit trail with actor and timestamp"
+}
+
+policy OfflineSync {
+  rule: "clinician, hospital, dispatcher, and driver actions queue on device offline and sync in order on reconnect; money confirmations never complete offline; sync conflicts surface for human review, never silent overwrite"
+}
+
+budget AppResponsiveness {
+  metric: "operation latency"
+  limit: "responsive on low-end android, figure undecided"
+}
+
+unknown StoredTermsAmounts {
+  blocks: [AcceptReferral, PayDeposit, IssueBill]
+  question: "What deposit and bill amounts apply per urgency and hospital, and is the emergency deposit always zero?"
+  safe_default: "hospital admin sets stored terms"
+}
+
+unknown PaymentProviderAndCurrency {
+  blocks: [PayDeposit, PayBill]
+  question: "Which payment provider and currency handle deposits and bill payments at launch?"
+  safe_default: "sandbox only, no real money"
+}
+
+unknown MandateDefaults {
+  blocks: [GrantPaymentMandate, PayBill]
+  question: "What default per-transaction limit, total limit, and expiry period should a patient mandate carry?"
+  safe_default: "patient sets limit and expiry"
+}
+
+unknown NotificationChannel {
+  blocks: [GrantNotificationConsent]
+  question: "Which provider sends sms, push, and voice notifications, and what reaches a patient with no smartphone?"
+  safe_default: "in-app notifications only"
+}
+
+unknown OfflineQueueRetention {
+  blocks: [CreateReferral, MarkEnRoute]
+  question: "How long may queued offline actions be retained, and who resolves a decision conflict found on sync?"
+  safe_default: "queue and flag for review"
+}
+
+unknown LatencyBudgetFigure {
+  blocks: [DispatchAmbulance]
+  question: "What operation latency and daily volume budget must the android app meet?"
+  safe_default: "measure the pilot first"
+}

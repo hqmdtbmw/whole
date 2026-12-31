@@ -1,0 +1,65 @@
+{
+  "author": "Whole contributors",
+  "contracts": {
+    "provides": {
+      "entities": [
+        "Pairing",
+        "SwissStanding",
+        "BracketMatch",
+        "PrizeShare"
+      ],
+      "logics": [
+        "SwissPairing",
+        "BracketTopology",
+        "TournamentTiebreaks",
+        "PrizeSplit"
+      ],
+      "operations": [
+        "PublishSwissPairing",
+        "RecordSwissStanding",
+        "RecordBracketMatch",
+        "RecordPrizeShare"
+      ]
+    },
+    "requires": {
+      "actors": [
+        "Arbiter"
+      ]
+    }
+  },
+  "dependencies": [],
+  "description": "Verified Swiss pairing and tournament completeness: SwissPairing algorithm contract (score groups, no avoidable rematch, bye rotation, colour balance, deterministic), Pairing and SwissStanding records with computed points, plus BracketMatch / PrizeShare records and BracketTopology / TournamentTiebreaks / PrizeSplit declarations (seeded brackets, tiebreak standings, largest-remainder prize splitting).",
+  "evidence": {
+    "checker": {
+      "codes": [],
+      "errors": 0,
+      "warnings": 0
+    },
+    "host": "registry-host/1",
+    "simulator": {
+      "passed": 30,
+      "total": 30
+    }
+  },
+  "files": [
+    {
+      "bytes": 1526,
+      "path": "README.md",
+      "sha256": "1a25d82914458650eff5d3b484ad6f05b8d68e7418ffbf3bbe4f6457a055b5e7"
+    },
+    {
+      "bytes": 5981,
+      "path": "fragment.whole",
+      "sha256": "9042f7117ef180dc2a1bdb2b9403ba882d6c9d603be997bb1d176bdd89964dcd"
+    }
+  ],
+  "license": "Apache-2.0",
+  "name": "swiss",
+  "provenance": {
+    "algorithm": "sha256",
+    "content_hash": "3b9b0ae10641ba913980179e0c9a2543749ce18a5424267acdfedb90c89e6ba2",
+    "covers": "fragment.whole bytes + NUL + canonical JSON of manifest without provenance"
+  },
+  "schema": "whole-capability/1",
+  "version": "1.0.0"
+}

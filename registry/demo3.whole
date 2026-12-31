@@ -1,0 +1,67 @@
+# Registry demo product 3: curriculum + mentorship (extracted from
+# examples/crownry.whole) composed with booking + payments into a
+# training academy where trainees learn modules, book practice chairs,
+# pay fees, pass practical assessments and train in partner shops.
+# Expand with whole.registry.expand_use(source, "registry"), then
+# check/simulate/build as usual. Lives here, not in examples/, so the
+# benchmark (which auto-discovers examples/*.whole) does not pick up
+# an unexpanded file.
+
+product ChairReadyAcademy {
+  outcome: "Trainees progress through published modules, book practice chairs and pay fees; instructors run the register and assessments; mentors host placements with every hour signed."
+  non_goals: [public_marketplace, video_course_streaming]
+  targets: [web, android, server, agent_mcp]
+}
+
+actor Customer
+actor Barber
+actor Trainee
+actor Instructor
+actor Mentor
+actor Admin
+
+use curriculum
+use mentorship
+use booking
+use payments@1.0.0
+
+journey LearnBookPayProve {
+  steps: [CreateCurriculumModule, PublishCurriculumModule, ScheduleSession, StartModuleProgress, MarkAttendance, RecordLessonProgress, BookHaircut, Pay, PairMentor, RecordMentorSession, ScheduleAssessment, PassAssessment, OfferPlacement, AcceptPlacement, StartPlacement, LogPlacementHours, CompletePlacement, receipt]
+  empty: "no module published yet: publish the first module and schedule its first session before enrolling anyone"
+  error: "slot taken, payment failed or assessment below the pass mark: keep the progress, name the next step, never a dead end"
+  offline: "run the register and placement in the room, queue bookings and payment intent, reconcile on reconnect with status shown honestly"
+}
+
+journey RecoverAndRetry {
+  steps: [RequireRetry, AppealAssessment, ResolveAppeal, CancelBooking, CancelSession, EndMentorship]
+  empty: "nothing to recover: every trainee is progressing, show the next sessions and assessments"
+  error: "appeal evidence missing or booking already completed: name what is needed and keep the record open"
+  offline: "record appeals and cancellations on device with timestamps, resolve on reconnect in order"
+}
+
+design AcademyDesign {
+  palette: "clipper-cream ground, charcoal-brown ink, one barber-pole red accent; bright training-floor daylight, ruled register lines instead of floating panels"
+  type: "Fraunces serif for module and certificate headings, plain sans register labels; five sizes maximum, scores and balances tabular"
+  voice: "firm and encouraging; skill proven, next session and fee remaining first, never hype"
+  motion: "quick and physical; a passed assessment stamps the register line once, nothing bounces or glows"
+  background: "#FBF3E4"
+  ink: "#221610"
+  accent: "#9E2B1E"
+  font: "Fraunces, Georgia, serif"
+  skin: warm
+  native_override: true
+  component_budget: 45000
+  dark: auto
+  density: comfortable
+  rtl: auto
+}
+
+surface AcademyApp {
+  journeys: [LearnBookPayProve, RecoverAndRetry]
+  design: AcademyDesign
+  actors: [Customer, Barber, Trainee, Instructor, Mentor, Admin]
+}
+
+policy Access {
+  rule: "trainees see their own progress, bookings and placements; instructors run the register; mentors see their placed trainee; Admin pairs mentors and offers placements; customers see only their own bookings and payments"
+}

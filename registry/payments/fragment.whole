@@ -1,0 +1,31 @@
+# Payments capability, extracted from examples/barbershop.whole
+# (Pay operation + Money policy), generalised to any locked amount
+# named by a reference. Host must declare: actor Customer.
+
+entity Payment {
+  fields: [payer, reference, method, amount, status]
+  lifecycle: [pending, paid, failed, refunded]
+  invariant: "reference is unique among paid payments"
+  invariant: "amount is locked before charging and never changes after"
+  privacy: "visible to the payer and the host product owner only"
+}
+
+operation Pay {
+  actor: Customer
+  input: [reference, method, amount]
+  requires: "amount is the locked amount for the reference"
+  effect: "create Payment with status paid"
+  failure: "PaymentFailed: keep the unpaid item, offer retry or cash"
+  offline: "record the intent now, charge on reconnect"
+}
+
+policy Money {
+  rule: "every payment audited; refunds need the host owner; idempotent charges"
+}
+
+consent PayConsent {
+  actor: Customer
+  operations: [Pay]
+  limits: "charge only the locked amount for the named reference, revocable anytime"
+  revocable: "Customer can revoke at any time, revocation is audited"
+}

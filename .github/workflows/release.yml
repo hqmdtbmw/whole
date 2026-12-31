@@ -1,0 +1,65 @@
+name: Release bundle (draft)
+
+# Draft workflow: builds and verifies the deterministic release
+# bundle and uploads it as a workflow artifact only. It does not
+# create a GitHub Release, publish a package, or push anything.
+# A maintainer downloads the artifact and publishes deliberately.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 1.0.0-rc3 (a leading v is stripped)"
+        required: true
+        type: string
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build-bundle:
+    name: Build release bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Determine version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${INPUT_VERSION#v}"
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z.+-]*$'; then
+            echo "Invalid version: $VERSION" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building Whole $VERSION"
+      - name: Run test suite
+        run: python3 -m unittest discover -s tests
+      - name: Scan for secrets
+        run: python3 -m whole scan-secrets .
+      - name: Build release bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 -m whole release "$VERSION" --out release-bundle
+      - name: Verify release bundle
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 -m whole release-verify "release-bundle/whole-$VERSION.tar.gz"
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whole-${{ steps.version.outputs.version }}
+          path: release-bundle/
+          if-no-files-found: error

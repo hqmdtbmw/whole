@@ -1,0 +1,66 @@
+{
+  "author": "Whole contributors",
+  "contracts": {
+    "provides": {
+      "budgets": [
+        "MonthlyStock"
+      ],
+      "consents": [
+        "AgentRestock"
+      ],
+      "entities": [
+        "Order",
+        "Product"
+      ],
+      "operations": [
+        "AddProduct",
+        "ArchiveProduct",
+        "SellItem"
+      ],
+      "workflows": [
+        "WeeklyCount"
+      ]
+    },
+    "requires": {
+      "actors": [
+        "Cashier",
+        "Owner"
+      ]
+    }
+  },
+  "dependencies": [],
+  "description": "Stock control with an oversell guard: Product and Order entities, AddProduct, SellItem (decrements stock) and ArchiveProduct, plus restock consent, weekly count workflow and stock budget, extracted from the inventory example.",
+  "evidence": {
+    "checker": {
+      "codes": [],
+      "errors": 0,
+      "warnings": 0
+    },
+    "host": "registry-host/1",
+    "simulator": {
+      "passed": 19,
+      "total": 19
+    }
+  },
+  "files": [
+    {
+      "bytes": 843,
+      "path": "README.md",
+      "sha256": "2f7ff1c9d56c555a6bbe3ef72671b55c09d8d8667fbd9c793f78dc93682e3b82"
+    },
+    {
+      "bytes": 2510,
+      "path": "fragment.whole",
+      "sha256": "0f4cd10a42f0044a92427f84559fd6a93b60d3f32e1674345def4a76232b4cd5"
+    }
+  ],
+  "license": "Apache-2.0",
+  "name": "inventory",
+  "provenance": {
+    "algorithm": "sha256",
+    "content_hash": "9ea58c3e528101090cfa103a88b1ec0ecb4c121d63723d6e0a1c9fe1b497ac4d",
+    "covers": "fragment.whole bytes + NUL + canonical JSON of manifest without provenance"
+  },
+  "schema": "whole-capability/1",
+  "version": "1.0.0"
+}

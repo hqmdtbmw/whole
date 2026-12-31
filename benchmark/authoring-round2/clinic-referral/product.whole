@@ -1,0 +1,546 @@
+# ReferralLink — rural clinic referral and ambulance dispatch.
+# Authored blind from AGENTS.md + brief only (round 2, agent B).
+# Audit is automatic per AGENTS.md section 13: no hand-modelled audit entity.
+
+product ReferralLink {
+  outcome: "A village health worker can refer a patient offline and the district gets that patient picked up, transported, and received at a hospital with a bed, with the family deposit accounted for."
+  non_goals: [clinical_diagnosis, hospital_medical_records, ambulance_fleet_maintenance, insurance_claims, public_patient_directory]
+  targets: [android, web, server, agent_mcp]
+}
+
+actor CommunityHealthWorker
+actor DistrictCoordinator
+actor AmbulanceDriver
+actor HospitalClinician
+actor FamilyMember
+actor DistrictAdministrator extends DistrictCoordinator
+
+entity Patient {
+  fields: [full_name: Text required private, age_years: Quantity required, sex: Text required, village: Text required, phone: Phone optional private, guardian_name: Text optional private, status: Status]
+  lifecycle: [registered, referred, in_transit, received, discharged]
+  invariant: "age_years is never negative"
+  privacy: "visible only to the referring health worker, the assigned driver, the receiving hospital clinician, the district coordinator, and the family member who consented"
+}
+
+entity Referral {
+  fields: [patient: Patient required, created_by: CommunityHealthWorker required, urgency: Text required, condition_notes: Text required private, origin_village: Text required, destination: Hospital optional, requested_at: Time required, deposit_due: Money required, status: Status]
+  lifecycle: [draft, queued_offline, submitted, triaged, assigned, picked_up, arrived, received, completed, cancelled]
+  invariant: "deposit_due is never negative"
+  invariant: "condition notes and patient identity are shown only to actors involved in this referral"
+  privacy: "visible only to the creating health worker, the district coordinator, the assigned driver, the receiving hospital, and the consenting family member"
+}
+
+entity Hospital {
+  fields: [name: Text required unique, district: Text required, beds_available: Quantity required, phone: Phone required, status: Status]
+  lifecycle: [registered, accepting, full, closed]
+  invariant: "beds_available is never negative"
+  invariant: "name is unique for each hospital"
+  privacy: "name, district and bed count visible to coordinators and health workers; no patient details attached to the hospital record itself"
+}
+
+entity Ambulance {
+  fields: [registration: Text required unique, driver: AmbulanceDriver required, base_village: Text required, seats: Quantity required, status: Status]
+  lifecycle: [registered, available, assigned, transporting, maintenance, offline]
+  invariant: "seats is never negative"
+  invariant: "registration is unique for each ambulance"
+  privacy: "registration and base village visible to coordinators, health workers and the assigned family; driver phone shared only with the involved family and hospital"
+}
+
+entity BedRequest {
+  fields: [referral: Referral required, hospital: Hospital required, beds_requested: Quantity required, status: Status]
+  lifecycle: [requested, confirmed, declined, expired, fulfilled]
+  invariant: "beds_requested is never negative"
+  privacy: "visible to the district coordinator and the requested hospital; patient summary shared with that hospital only after it confirms"
+}
+
+entity DispatchAssignment {
+  fields: [referral: Referral required, ambulance: Ambulance required, driver: AmbulanceDriver required, offered_at: Time required, status: Status]
+  lifecycle: [offered, accepted, declined, picked_up, arrived, completed, cancelled]
+  invariant: "composite: distinct [referral] where status in [offered, accepted, picked_up, arrived]"
+  invariant: "referral is unique among active assignments"
+  privacy: "visible to the district coordinator, the offered driver, the referring health worker, and the receiving hospital"
+}
+
+entity ConsentRecord {
+  fields: [patient: Patient required, grantor: FamilyMember required, scope: Text required, max_amount: Money required, expires_on: Date required, status: Status]
+  lifecycle: [granted, expired, revoked]
+  invariant: "max_amount is never negative"
+  privacy: "visible to the grantor, the referring health worker, and the district coordinator; never to drivers or hospitals"
+}
+
+entity DepositPayment {
+  fields: [referral: Referral required, payer: FamilyMember required, amount: Money required, method: Text required, idempotency_key: Text required, recorded_by: Text required, status: Status]
+  lifecycle: [recorded_offline, pending_confirmation, confirmed, refund_pending, refunded, failed]
+  invariant: "amount is never negative"
+  invariant: "one idempotency key records at most one deposit for a referral"
+  privacy: "visible to the payer, the recording health worker, and the district coordinator; drivers and hospitals see only that the deposit is settled"
+}
+
+entity Escalation {
+  fields: [referral: Referral required, reason: Text required, level: Quantity required, raised_at: Time required, status: Status]
+  lifecycle: [raised, acknowledged, resolved, cancelled]
+  invariant: "level is never negative"
+  privacy: "visible to the district coordinator, district administrator, referring health worker, and receiving hospital; family sees status in plain words only"
+}
+
+operation CreatePatient {
+  actor: CommunityHealthWorker
+  input: [full_name: Text, age_years: Quantity, sex: Text, village: Text, phone: Phone, guardian_name: Text]
+  effect: "create Patient with status registered"
+  failure: "PossibleDuplicate: show matching patients from this village post only and let the health worker reuse or continue as new, never merge silently"
+  offline: "create on device with a local identifier and queue for sync; the referral can proceed immediately"
+}
+
+operation CreateReferral {
+  actor: CommunityHealthWorker
+  input: [patient: Patient, urgency: Text, condition_notes: Text, origin_village: Text, requested_at: Time, deposit_due: Money]
+  effect: "create Referral with status queued_offline"
+  failure: "MissingUrgencyOrNotes: keep the draft on device, highlight the missing field in plain words, never submit an incomplete referral"
+  offline: "this is the normal path: save encrypted on device, show queued state with the time recorded, sync when connectivity returns"
+}
+
+operation SyncReferral {
+  actor: CommunityHealthWorker
+  input: [referral: Referral]
+  effect: "move Referral to submitted where id = referral"
+  failure: "SyncRejected: keep the local copy, show the district reason, and offer edit and resend; never delete the only copy"
+  offline: "stay queued_offline and retry automatically when any connectivity returns, oldest urgent first"
+}
+
+operation TriageReferral {
+  actor: DistrictCoordinator
+  input: [referral: Referral, urgency: Text, destination: Hospital]
+  effect: "move Referral to triaged where id = referral"
+  failure: "NoSuitableHospital: keep the referral in the triage queue, escalate to the district administrator, and tell the health worker what is being tried next"
+  offline: "coordinator console is read-only offline; triage decisions queue and are revalidated against bed counts on reconnect"
+}
+
+operation RequestBedConfirmation {
+  actor: DistrictCoordinator
+  input: [referral: Referral, hospital: Hospital, beds_requested: Quantity]
+  effect: "create BedRequest with status requested"
+  failure: "HospitalUnreachable: try the next hospital on the district list and notify the health worker that the destination may change"
+  offline: "queue the request; the referral stays triaged and visibly waiting, never silently assigned without a bed"
+}
+
+operation ConfirmBedAvailability {
+  actor: HospitalClinician
+  input: [bed_request: BedRequest, hospital: Hospital, beds_available: Quantity]
+  effect: "move BedRequest to confirmed where id = bed_request; set Hospital.beds_available to beds_available where id = hospital"
+  failure: "NoBedAvailable: decline with the earliest time a bed may free up so the coordinator can reroute immediately"
+  offline: "hospital portal queues the confirmation and shows it as unconfirmed until the district acknowledges it"
+}
+
+operation DeclineBedRequest {
+  actor: HospitalClinician
+  input: [bed_request: BedRequest]
+  effect: "move BedRequest to declined where id = bed_request"
+  failure: "AlreadyConfirmed: tell the hospital the patient may already be travelling and route them to the coordinator by phone"
+  offline: "queue the decline; coordinator sees the request as stale and is prompted to phone the hospital"
+}
+
+operation RegisterHospital {
+  actor: DistrictCoordinator
+  input: [name: Text, district: Text, beds_available: Quantity, phone: Phone]
+  effect: "create Hospital with status registered"
+  failure: "DuplicateHospitalName: show the existing hospital record and offer to update it instead of creating a second one"
+  offline: "queue registration; the hospital cannot receive referrals until the district record syncs"
+}
+
+operation RegisterAmbulance {
+  actor: DistrictCoordinator
+  input: [registration: Text, driver: AmbulanceDriver, base_village: Text, seats: Quantity]
+  effect: "create Ambulance with status available"
+  failure: "DuplicateRegistration: show the existing ambulance and its driver, never create two records for one vehicle"
+  offline: "queue registration; dispatch uses only ambulances already known to the district"
+}
+
+operation AssignAmbulance {
+  actor: DistrictCoordinator
+  input: [referral: Referral, ambulance: Ambulance, driver: AmbulanceDriver, offered_at: Time]
+  effect: "create DispatchAssignment with status offered; move Referral to assigned where id = referral"
+  failure: "AmbulanceAlreadyCommitted: offer the next nearest available ambulance and keep the referral at the top of the queue"
+  offline: "assignment queues and the driver offer is sent on reconnect; the escalation clock keeps running from triage, not from sync"
+}
+
+operation AcceptDispatch {
+  actor: AmbulanceDriver
+  input: [assignment: DispatchAssignment]
+  effect: "move DispatchAssignment to accepted where id = assignment"
+  failure: "OfferWithdrawn: tell the driver plainly that another ambulance took the trip and return them to available"
+  offline: "acceptance is recorded on device with time and sent on reconnect; driver is told to phone the coordinator if the patient is critical"
+}
+
+operation DeclineDispatch {
+  actor: AmbulanceDriver
+  input: [assignment: DispatchAssignment]
+  effect: "move DispatchAssignment to declined where id = assignment"
+  failure: "AlreadyPickedUp: decline is refused and the driver is routed to the coordinator; a patient on board is never unassigned by a tap"
+  offline: "decline queues with its recorded time so the escalation window is judged fairly after sync"
+}
+
+operation LogPickup {
+  actor: AmbulanceDriver
+  input: [assignment: DispatchAssignment, referral: Referral]
+  effect: "move DispatchAssignment to picked_up where id = assignment; move Referral to picked_up where id = referral"
+  failure: "WrongPatientOrReferral: stop, show the patient name and village to check, and require coordinator confirmation before proceeding"
+  offline: "record pickup time on device and sync later; the trip continues without waiting for network"
+}
+
+operation LogArrival {
+  actor: AmbulanceDriver
+  input: [assignment: DispatchAssignment, referral: Referral]
+  effect: "move DispatchAssignment to arrived where id = assignment; move Referral to arrived where id = referral"
+  failure: "HospitalNotReady: log arrival anyway, alert the coordinator and hospital, and keep the patient with the driver until handover"
+  offline: "record arrival time on device and sync later; hospital confirms receipt separately"
+}
+
+operation ReceivePatient {
+  actor: HospitalClinician
+  input: [referral: Referral, bed_request: BedRequest, assignment: DispatchAssignment]
+  effect: "move Referral to received where id = referral; move BedRequest to fulfilled where id = bed_request; move DispatchAssignment to completed where id = assignment"
+  failure: "NoConfirmedBed: receive the patient first, flag the bed mismatch to the coordinator, never turn the ambulance away in the app"
+  offline: "receipt queues with recorded time; family notification sends on reconnect"
+}
+
+operation GrantTransportConsent {
+  actor: FamilyMember
+  input: [patient: Patient, scope: Text, max_amount: Money, expires_on: Date]
+  effect: "create ConsentRecord with status granted"
+  failure: "ConsentRefusedOrUnclear: do not block emergency referral; record that consent was not given and route deposit decisions to the coordinator"
+  offline: "consent is recorded on the health worker device with witness name and syncs later; paper thumbprint remains valid"
+}
+
+operation RevokeTransportConsent {
+  actor: FamilyMember
+  input: [consent_record: ConsentRecord]
+  effect: "move ConsentRecord to revoked where id = consent_record"
+  failure: "TripAlreadyUnderway: revocation stops future charges only and the family is told exactly what was already taken and why"
+  offline: "revocation recorded on device takes effect locally at once and syncs when connectivity returns"
+}
+
+operation PayTransportDeposit {
+  actor: FamilyMember
+  input: [referral: Referral, amount: Money, method: Text, idempotency_key: Text, recorded_by: Text]
+  effect: "create DepositPayment with status recorded_offline"
+  failure: "PaymentFailedOrOverConsentLimit: never take more than the consented maximum; offer cash recorded by the health worker or a smaller deposit agreed with the coordinator, and never delay emergency transport for deposit failure"
+  offline: "cash is recorded offline by the health worker with a printed or written receipt code; mobile money queues and confirms on reconnect, idempotency key prevents double recording"
+}
+
+operation RefundDeposit {
+  actor: DistrictCoordinator
+  input: [deposit: DepositPayment]
+  effect: "move DepositPayment to refunded where id = deposit"
+  failure: "RefundRouteUnavailable: keep the deposit in refund_pending, tell the family the amount and the next step, and escalate to the district administrator; never mark refunded before money moves"
+  offline: "refund instruction queues; cash refunds are recorded by the health worker with family acknowledgement on sync"
+}
+
+operation CancelReferral {
+  actor: DistrictCoordinator
+  input: [referral: Referral]
+  effect: "move Referral to cancelled where id = referral"
+  failure: "PatientAlreadyPickedUp: cancellation is refused in the app and the coordinator must phone the driver and hospital directly"
+  offline: "cancellation queues but the coordinator is warned the driver may not see it and must be phoned for urgent cases"
+}
+
+operation EscalateReferral {
+  actor: DistrictCoordinator
+  input: [referral: Referral, reason: Text, level: Quantity, raised_at: Time]
+  effect: "create Escalation with status raised"
+  failure: "EscalationChannelDown: keep raising locally, show the coordinator phone list for neighbouring districts, and never let the referral leave the top of the queue"
+  offline: "escalation is recorded with its time and sent on reconnect; the queue ordering on device already treats it as urgent"
+}
+
+operation ResolveEscalation {
+  actor: DistrictCoordinator
+  input: [escalation: Escalation]
+  effect: "move Escalation to resolved where id = escalation"
+  failure: "StillNoAmbulance: resolution is refused until an assignment is accepted or the family and health worker agree a different plan"
+  offline: "resolution queues; the referral remains visibly escalated until the district acknowledges"
+}
+
+journey CreateAndSyncReferral {
+  steps: [patient_details, CreatePatient, referral_form, CreateReferral, queued_confirmation, SyncReferral]
+  empty: "no referrals yet at this village post: show one clear create referral action and the last sync time"
+  error: "sync rejected: show the district reason beside the referral and offer edit and resend, keeping the local copy"
+  offline: "create fully offline, show queued with recorded time, and sync automatically when connectivity returns"
+}
+
+journey TriageAndAssign {
+  steps: [referral_queue, TriageReferral, RequestBedConfirmation, AssignAmbulance, assignment_confirmation]
+  empty: "triage queue empty: show ambulances available and hospitals accepting so the coordinator can prepare"
+  error: "no bed or no ambulance: referral stays at the top, escalation starts, health worker is told what is being tried"
+  offline: "read-only cached queue offline; decisions queue and are revalidated on reconnect"
+}
+
+journey ConfirmBedAndReceive {
+  steps: [bed_requests, ConfirmBedAvailability, DeclineBedRequest, arrival_board, ReceivePatient]
+  empty: "no bed requests: show current bed count with an update action"
+  error: "bed count stale or patient arrives without confirmation: receive first, flag mismatch to coordinator"
+  offline: "confirmations and receipts queue with recorded times and show as unacknowledged"
+}
+
+journey DriverTrip {
+  steps: [dispatch_offer, AcceptDispatch, DeclineDispatch, route_to_patient, LogPickup, LogArrival]
+  empty: "no dispatch offer: show available status and base village, one tap to go offline"
+  error: "offer withdrawn or wrong patient: plain message, coordinator phone action, never a dead end"
+  offline: "accept, pickup and arrival all record on device with times and sync later; critical cases prompt a phone call"
+}
+
+journey FamilyConsentAndDeposit {
+  steps: [deposit_explanation, GrantTransportConsent, PayTransportDeposit, receipt, RevokeTransportConsent]
+  empty: "no deposit due yet: explain when a deposit is asked and that emergency transport is not delayed for it"
+  error: "mobile money fails or amount exceeds consent: offer cash recorded by health worker or coordinator-agreed smaller deposit"
+  offline: "cash recorded offline with receipt code; consent recorded with witness; both sync later"
+}
+
+journey CancelAndRefund {
+  steps: [cancellation_review, CancelReferral, RefundDeposit, refund_confirmation]
+  empty: "nothing to cancel: show active referrals only"
+  error: "refund route unavailable: deposit stays refund_pending with family told amount and next step"
+  offline: "cancellation and refund instructions queue; urgent cancellation prompts phoning the driver"
+}
+
+journey EscalationHandling {
+  steps: [overdue_assignments, EscalateReferral, ResolveEscalation]
+  empty: "no overdue assignments: show response times for the district today"
+  error: "still no ambulance: escalation stays raised, neighbouring district phone list shown"
+  offline: "escalations record locally with times and send on reconnect"
+}
+
+journey RegisterDistrictResources {
+  steps: [resource_registry, RegisterHospital, RegisterAmbulance]
+  empty: "no hospitals or ambulances registered: prompt registration before referrals can be assigned"
+  error: "duplicate name or registration: show existing record and offer update instead"
+  offline: "registrations queue and resources stay unusable for dispatch until synced"
+}
+
+design ReferralDesign {
+  palette: "warm cream ground, deep ink text, one deep green accent; bright daylight, readable in sun, never dark or moody"
+  type: "one strong humanist sans for headlines and body, large sizes only; five sizes maximum, minimum tap text large for gloves and low literacy"
+  voice: "plain, calm, local-language ready; every label says what happens next and what happens offline"
+  motion: "minimal and physical; queued and synced states change plainly, nothing floats, bounces or glows"
+  background: "#FFF6E5"
+  ink: "#17211B"
+  accent: "#0B6B3A"
+  font: "Atkinson Hyperlegible, sans-serif"
+  skin: soft
+  native_override: true
+  component_budget: 40000
+  dark: auto
+  density: comfortable
+  encrypt_storage: true
+  rtl: auto
+}
+
+surface VillagePostApp {
+  journeys: [CreateAndSyncReferral]
+  design: ReferralDesign
+  actors: [CommunityHealthWorker]
+}
+
+surface CoordinatorConsole {
+  journeys: [TriageAndAssign, CancelAndRefund, EscalationHandling, RegisterDistrictResources]
+  design: ReferralDesign
+  actors: [DistrictCoordinator, DistrictAdministrator]
+}
+
+surface DriverApp {
+  journeys: [DriverTrip]
+  design: ReferralDesign
+  actors: [AmbulanceDriver]
+}
+
+surface HospitalPortal {
+  journeys: [ConfirmBedAndReceive]
+  design: ReferralDesign
+  actors: [HospitalClinician]
+}
+
+surface FamilyApp {
+  journeys: [FamilyConsentAndDeposit]
+  design: ReferralDesign
+  actors: [FamilyMember]
+}
+
+view TriageQueue {
+  entity: Referral
+  filter: "status = submitted"
+  sort: ["urgency desc"]
+  actor: DistrictCoordinator
+  empty: "No referrals waiting for triage. Available ambulances and accepting hospitals are shown instead."
+}
+
+policy Money {
+  rule: "every deposit and refund is audited with actor, amount, method and idempotency key; idempotent recording so offline retries never double-charge a family"
+  rule: "emergency transport is never delayed or refused because a deposit failed, is incomplete, or consent was refused"
+  rule: "a system-cancelled trip refunds the full deposit to the original route; cash refunds need family acknowledgement"
+}
+
+policy AccessPrivacy {
+  rule: "patient identity, condition notes and phone are visible only to the creating health worker, district coordinator, assigned driver, receiving hospital and consenting family; uninvolved actors see no patient details at all"
+  rule: "drivers see pickup village, urgency and handling notes only until pickup; hospitals see the clinical summary only for referrals routed to them"
+  rule: "every read of patient details by a coordinator or administrator is audited; safeguarding concerns route to the district administrator, never to the family group chat"
+}
+
+policy OfflineSync {
+  rule: "offline creations carry local identifiers and recorded times; sync is oldest-urgent-first, idempotent, and never deletes the only local copy on rejection"
+  rule: "device storage is encrypted; a lost device is revoked by the district and its unsynced referrals are recovered from paper referral slips"
+}
+
+policy Escalation {
+  rule: "if no ambulance accepts within the declared response window, the referral escalates to the district administrator and neighbouring districts while staying at the top of the queue"
+  rule: "escalation never cancels a referral by itself; cancellation is a named human decision with refund consequences"
+}
+
+policy AuditRetention {
+  rule: "every operation, consent change, deposit, refund, escalation and patient-detail read is in the automatic audit log with actor and recorded time, including offline-recorded times"
+}
+
+consent FamilyPaymentConsent {
+  actor: FamilyMember
+  operations: [PayTransportDeposit, RefundDeposit]
+  limits: "per-referral only; never more than the max_amount on the granted ConsentRecord; expires with the ConsentRecord; revocable any time for future charges; emergency transport never depends on it"
+}
+
+consent FamilyNotificationConsent {
+  actor: FamilyMember
+  operations: [AssignAmbulance, LogPickup, LogArrival, ReceivePatient, CancelReferral]
+  limits: "status messages about this referral only, in plain words, no condition details by SMS; revocable any time; health worker relay is the fallback"
+}
+
+workflow OfflineSyncWorkflow {
+  trigger: "connectivity returns on a village post or driver device"
+  steps: [SyncReferral]
+  failure: "keep local copies, show rejection reasons, health worker edits and resends; nothing is silently dropped"
+  retry: "automatic retries with backoff, oldest urgent first, idempotent by local identifier"
+  compensation: [EscalateReferral]
+}
+
+workflow EscalationWorkflow {
+  trigger: "no ambulance accepts within the declared response window after assignment offer"
+  steps: [EscalateReferral, AssignAmbulance]
+  failure: "district administrator and neighbouring districts are phoned; family and health worker are told honestly what is being tried"
+  retry: "re-offer to the next available ambulance each window until accepted or a human cancels"
+  compensation: [CancelReferral, RefundDeposit]
+}
+
+workflow CancellationRefundWorkflow {
+  trigger: "referral cancelled by the system or coordinator before pickup"
+  steps: [RefundDeposit]
+  failure: "deposit stays refund_pending, family told amount and next step, district administrator owns the manual payout"
+  retry: "3 attempts on the original payment route, then cash refund recorded by the health worker"
+  compensation: [EscalateReferral]
+}
+
+workflow BedConfirmationWorkflow {
+  trigger: "coordinator triages a referral to a destination hospital"
+  steps: [RequestBedConfirmation, ConfirmBedAvailability]
+  failure: "referral stays triaged and visible, health worker told destination may change, escalation clock keeps running"
+  retry: "remind the hospital once, then try the next hospital on the district list"
+  compensation: [EscalateReferral]
+}
+
+workflow TripNotificationWorkflow {
+  trigger: "assignment accepted, pickup logged, arrival logged, patient received, or referral cancelled"
+  steps: [AcceptDispatch, LogPickup, LogArrival, ReceivePatient]
+  failure: "notification failure never blocks the trip; the missed message is audited and the health worker is tasked to relay"
+  retry: "SMS retry with backoff, then health worker relay in person"
+  compensation: [EscalateReferral]
+}
+
+integration MobileMoney {
+  provider: "mobile money provider to be chosen by the district"
+  purpose: "family transport deposit and refund on the original route, confirmed asynchronously after offline queueing"
+  failure: "deposit stays pending_confirmation, cash recorded by health worker is offered, transport is never delayed"
+}
+
+integration SmsRelay {
+  provider: "SMS provider to be chosen by the district"
+  purpose: "plain-words trip status to family and offers to drivers with poor data connectivity, no condition details"
+  failure: "retry with backoff, then health worker relay; missed notifications are audited"
+}
+
+logic TriagePriority {
+  input: "referral urgency, waiting time, distance to hospital, bed availability"
+  output: "queue order with critical referrals first and longest-waiting next within urgency"
+  rule: "urgency set by the health worker is never downgraded by the system; coordinator changes are audited with a reason"
+}
+
+logic EscalationTiming {
+  input: "assignment offered_at, acceptance state, urgency"
+  output: "escalate when the declared response window passes with no acceptance"
+  rule: "window length is an unknown below; offline-recorded acceptance times are judged by recorded time, not sync time"
+}
+
+logic DepositTariff {
+  input: "origin village, destination hospital, urgency"
+  output: "deposit_due shown to the family before consent is asked"
+  rule: "tariff figures are an unknown below; the amount shown before consent is the maximum that can be taken for that referral"
+}
+
+budget SyncLatency {
+  metric: "operation latency"
+  limit: "2000ms"
+}
+
+budget DailyOperations {
+  metric: "operations per day"
+  limit: "5000"
+}
+
+notification FamilyTripStatus {
+  channel: sms
+  consent: FamilyNotificationConsent
+  operation: LogPickup
+  template: "Your referral trip status has changed. The health worker can tell you the details."
+}
+
+notification DriverOffer {
+  channel: sms
+  consent: FamilyNotificationConsent
+  operation: AssignAmbulance
+  template: "New ambulance trip offer. Open the driver app or phone the coordinator."
+}
+
+unknown MobileMoneyProvider {
+  blocks: [PayTransportDeposit, RefundDeposit]
+  question: "Which mobile money provider and merchant account will the district use, and who reconciles pending confirmations?"
+  safe_default: cash_recorded_offline
+}
+
+unknown DepositTariffAmounts {
+  blocks: [PayTransportDeposit, GrantTransportConsent]
+  question: "What is the deposit tariff by distance or zone, what is the consent cap, and are critical referrals deposit-free?"
+  safe_default: coordinator_agreed_amount_shown_before_consent
+}
+
+unknown EscalationWindow {
+  blocks: [EscalateReferral, AssignAmbulance]
+  question: "How many minutes without ambulance acceptance trigger escalation, per urgency level?"
+  safe_default: coordinator_manual_escalation
+}
+
+unknown HospitalNetwork {
+  blocks: [RequestBedConfirmation, ConfirmBedAvailability, RegisterHospital]
+  question: "Which hospitals are in the district network, who updates bed counts, and how stale can a bed count be before it is distrusted?"
+  safe_default: coordinator_phones_hospital
+}
+
+unknown PatientIdentityMatching {
+  blocks: [CreatePatient, CreateReferral]
+  question: "How are duplicate patients matched offline without a national identifier, and who may merge records after sync?"
+  safe_default: never_merge_silently
+}
+
+unknown LanguagesAndLiteracy {
+  blocks: [GrantTransportConsent, PayTransportDeposit]
+  question: "Which languages and voice or USSD fallbacks are required for family consent, receipts and status messages?"
+  safe_default: health_worker_explains_in_person
+}
+
+unknown DataRetention {
+  blocks: [CreateReferral, ReceivePatient]
+  question: "How long are referral, consent, deposit and audit records retained, and who may export them for district reporting?"
+  safe_default: retain_until_district_policy_set
+}

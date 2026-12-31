@@ -1,0 +1,76 @@
+{
+  "author": "Whole contributors",
+  "contracts": {
+    "provides": {
+      "budgets": [
+        "RegisterLatency"
+      ],
+      "entities": [
+        "AttendanceRecord",
+        "CurriculumModule",
+        "ModuleProgress",
+        "TrainingSession"
+      ],
+      "logics": [
+        "ReadinessRule"
+      ],
+      "operations": [
+        "CancelSession",
+        "CompleteSession",
+        "CreateCurriculumModule",
+        "MarkAttendance",
+        "PublishCurriculumModule",
+        "RecordLessonProgress",
+        "ScheduleSession",
+        "StartModuleProgress"
+      ],
+      "policies": [
+        "ProgressIntegrity"
+      ],
+      "workflows": [
+        "RegisterClose"
+      ]
+    },
+    "requires": {
+      "actors": [
+        "Instructor",
+        "Trainee"
+      ]
+    }
+  },
+  "dependencies": [],
+  "description": "Curriculum progress extracted from examples/crownry.whole: sequenced CurriculumModule records with pass marks, TrainingSession scheduling with disjoint instructor slots and bounded seats, an AttendanceRecord register marking each trainee once per session, and ModuleProgress with computed completion percent; ProgressIntegrity policy, RegisterClose workflow, RegisterLatency budget, ReadinessRule logic.",
+  "evidence": {
+    "checker": {
+      "codes": [],
+      "errors": 0,
+      "warnings": 0
+    },
+    "host": "registry-host/1",
+    "simulator": {
+      "passed": 41,
+      "total": 41
+    }
+  },
+  "files": [
+    {
+      "bytes": 1573,
+      "path": "README.md",
+      "sha256": "7f1b2e371dfc0ed59a5e3c901658b226836063b3b882820728c5cb2b743bd3fd"
+    },
+    {
+      "bytes": 8638,
+      "path": "fragment.whole",
+      "sha256": "4e99ffee1c9274d6494958331f99e5ee4c742289e3808449a7a48b3eaf7fe048"
+    }
+  ],
+  "license": "Apache-2.0",
+  "name": "curriculum",
+  "provenance": {
+    "algorithm": "sha256",
+    "content_hash": "b6204e95e3a2b7080a00505f0feede9697366c933776a9e323de029870ece82d",
+    "covers": "fragment.whole bytes + NUL + canonical JSON of manifest without provenance"
+  },
+  "schema": "whole-capability/1",
+  "version": "1.0.0"
+}

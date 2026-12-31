@@ -1,0 +1,96 @@
+# Barbershop — one whole product in one file.
+# The compiler derives: web UI, API spec, MCP tools, audit, simulation.
+
+product Barbershop {
+  outcome: "Customers book and pay for haircuts; the owner runs the shop from one place, online or offline."
+  non_goals: [marketplace, multi_branch]
+  targets: [web, ios, android, windows, server, agent_mcp]
+}
+
+actor Customer
+actor Barber
+actor Owner extends Barber
+
+entity Booking {
+  fields: [customer: Text, barber: Text, service: Text, slot: TimeRange, price: Money, status: Status]
+  lifecycle: [requested, confirmed, completed, cancelled, no_show]
+  invariant: "no two confirmed bookings overlap for one barber"
+  invariant: "price is locked at confirmation"
+  privacy: "visible to the customer, the assigned barber, and the owner"
+}
+
+operation BookHaircut {
+  actor: Customer
+  input: [barber: Text, service: Text, slot: TimeRange]
+  requires: "slot is free"
+  effect: "create Booking with status confirmed"
+  failure: "SlotTaken: offer nearest free slots, never double-book"
+  offline: "queue on device and reconcile, earliest confirmation wins"
+}
+
+operation CancelBooking {
+  actor: Customer
+  input: [booking]
+  effect: "move Booking to cancelled and free the slot"
+  failure: "AlreadyCompleted: explain and offer to book again"
+  offline: "queue cancellation, apply on reconnect"
+}
+
+operation Pay {
+  actor: Customer
+  input: [booking, method]
+  effect: "charge the locked price and mark Booking paid"
+  failure: "PaymentFailed: keep the booking, offer retry or cash"
+  offline: "book now, pay on reconnect"
+}
+
+journey BookAndPay {
+  steps: [choose_barber, choose_service, choose_slot, BookHaircut, Pay, confirmation]
+  empty: "no slots today: offer tomorrow first, never a dead end"
+  error: "payment failed: booking kept, retry or pay cash at the shop"
+  offline: "book now, pay on reconnect, status shown honestly"
+}
+
+design ShopDesign {
+  palette: "warm cream ground, ink text, one yellow accent; bright daylight, never dark or moody"
+  type: "one strong grotesque for headlines, one readable sans for body; five sizes maximum"
+  voice: "direct, warm, no hype; every label says what happens next"
+  motion: "fast and physical; confirmation lands with weight, nothing floats or glows"
+  background: "#EEE2B2"
+  ink: "#111212"
+  accent: "#F5C518"
+  font: "Inter, system-ui, sans-serif"
+  skin: editorial
+  components: [menu, tabs, tooltip]
+  native_override: true
+  component_budget: 45000
+  dark: auto
+  density: comfortable
+  rtl: auto
+}
+
+surface CustomerApp {
+  journeys: [BookAndPay]
+  design: ShopDesign
+}
+
+policy Money {
+  rule: "every payment audited; refunds need Owner; idempotent charges"
+}
+
+policy Access {
+  rule: "actors see only their own data unless Owner"
+}
+
+consent PaymentConsent {
+  actor: Customer
+  operations: [Pay]
+  limits: "the locked booking price only, charged once per booking, never a stored card reused for a later booking; revocable anytime before the appointment, and paying cash at the shop is always offered instead"
+  revocable: "Customer can revoke in the app or at the shop desk, revocation is audited and queued charges are cancelled"
+}
+
+unknown PaymentProvider {
+  blocks: [Pay]
+  question: "Paystack, Flutterwave, or cash-only at launch?"
+  safe_default: cash_only
+}

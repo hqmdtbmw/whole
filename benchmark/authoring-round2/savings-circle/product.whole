@@ -1,0 +1,572 @@
+# Ajo Circle - cooperative rotating savings (ajo / esusu style).
+# Authored blind from AGENTS.md only, against the round-2 brief.
+
+product AjoCircle {
+  outcome: "Members of a trusted circle each contribute a fixed amount every cycle and take turns receiving the pooled payout, with every contribution, penalty, swap, dispute and payout audited."
+  non_goals: [lending, interest_bearing_savings, public_investment, cryptocurrency, credit_scoring]
+  targets: [web, android, ios, server, agent_mcp]
+}
+
+actor Member
+actor Treasurer extends Member
+actor FieldAgent
+
+entity Circle {
+  fields: [name: Text unique, contribution_amount: Money nonneg, cycle_length_days: Integer, member_limit: Integer, penalty_amount: Money nonneg, status: Status, created_by: Treasurer, next_payout_on: Date optional]
+  lifecycle: [forming, active, paused, completed, dissolved]
+  invariant: "member_limit is never negative"
+  invariant: "name is unique for each circle"
+  invariant: "penalty_amount and contribution_amount are declared before the circle becomes active and do not change mid-rotation"
+  privacy: "visible to members of the circle, its treasurer and field agents assigned to it; contribution terms are never public"
+}
+
+entity Membership {
+  fields: [member: Member, circle: Circle, payout_position: Integer, credits: Money nonneg, debits: Money nonneg, balance: Money, status: Status, joined_on: Date]
+  lifecycle: [invited, active, suspended, exited, completed]
+  invariant: "balance equals credits minus debits"
+  invariant: "composite: distinct [member, circle] where status in [invited, active, suspended]"
+  privacy: "balance and position visible to the member and the treasurer; other members see position and contribution standing, never balance"
+  computed: "balance = credits - debits"
+}
+
+entity Cycle {
+  fields: [circle: Circle, cycle_number: Integer, opens_on: Date, closes_on: Date, payout_due_on: Date, pooled_amount: Money nonneg, recipient: Member optional, status: Status]
+  lifecycle: [scheduled, collecting, ready_for_payout, delayed, paid_out, closed]
+  invariant: "composite: distinct [circle, cycle_number] where status in [scheduled, collecting, ready_for_payout, delayed, paid_out, closed]"
+  invariant: "pooled_amount is never negative"
+  invariant: "cycle_number is unique within a circle"
+  privacy: "visible to members of the circle and the treasurer"
+}
+
+entity Contribution {
+  fields: [membership: Membership, circle: Circle, cycle: Cycle, amount: Money nonneg, method: Text, source_receipt: Text optional, due_on: Date, recorded_on: Date, status: Status]
+  lifecycle: [recorded, late, missed, confirmed, waived, reversed]
+  invariant: "composite: distinct [membership, cycle] where status in [recorded, late, missed, confirmed]"
+  invariant: "membership and cycle combination is unique for each contribution"
+  invariant: "amount is never negative"
+  privacy: "visible to the contributing member, the treasurer, and as standing only to other circle members"
+}
+
+entity OfflineCollection {
+  fields: [field_agent: FieldAgent, membership: Membership, circle: Circle, amount: Money nonneg, collected_on: Date, synced_on: Date optional, receipt_code: Text unique, status: Status]
+  lifecycle: [collected_offline, queued, synced, recorded, rejected, duplicate]
+  invariant: "receipt_code is unique for each offline collection"
+  invariant: "amount is never negative"
+  privacy: "visible to the field agent who collected it, the member who handed over the cash, and the treasurer"
+}
+
+entity Payout {
+  fields: [circle: Circle, cycle: Cycle, recipient: Member, amount: Money nonneg, scheduled_on: Date, paid_on: Date optional, payout_key: Text, status: Status]
+  lifecycle: [scheduled, awaiting_consent, approved, delayed, paid, failed, cancelled]
+  invariant: "composite: distinct [circle, cycle] where status in [scheduled, awaiting_consent, approved, delayed, paid]"
+  invariant: "circle and cycle combination is unique for each payout"
+  invariant: "amount is never negative"
+  privacy: "amount and date visible to circle members; destination details visible only to the recipient and the treasurer"
+}
+
+entity Penalty {
+  fields: [contribution: Contribution, membership: Membership, amount: Money nonneg, reason: Text, assessed_on: Date, due_on: Date, status: Status]
+  lifecycle: [assessed, due, disputed, paid, waived]
+  invariant: "composite: distinct [contribution] where status in [assessed, due, disputed]"
+  invariant: "contribution is unique for each active penalty"
+  invariant: "amount is never negative"
+  privacy: "visible to the member charged and the treasurer; other members see that a penalty is outstanding, never its amount"
+}
+
+entity SwapRequest {
+  fields: [circle: Circle, requester: Member, counterpart: Member, requester_position: Integer, counterpart_position: Integer, requested_on: Date, status: Status]
+  lifecycle: [requested, awaiting_counterpart, accepted, applied, declined, expired, cancelled]
+  invariant: "requester is not counterpart"
+  privacy: "visible to both members involved and the treasurer"
+}
+
+entity Dispute {
+  fields: [circle: Circle, raised_by: Member, subject: Text, details: Text, resolution: Text optional, raised_on: Date, resolved_on: Date optional, status: Status]
+  lifecycle: [raised, under_review, resolved, rejected, escalated]
+  invariant: "resolution is present when status is resolved"
+  privacy: "visible to the member who raised it and the treasurer; outcome summary visible to the circle without private details"
+}
+
+entity Mandate {
+  fields: [member: Member, circle: Circle, max_per_transaction: Money nonneg, max_total: Money nonneg, currency: Text, expires_on: Date, status: Status]
+  lifecycle: [granted, active, revoked, expired]
+  invariant: "composite: bounded max_per_transaction <= max_total"
+  privacy: "visible to the member who granted it and the treasurer who must honour its limits"
+}
+
+operation CreateCircle {
+  actor: Treasurer
+  input: [name: Text, contribution_amount: Money, cycle_length_days: Integer, member_limit: Integer, penalty_amount: Money]
+  effect: "create Circle with status forming"
+  failure: "CircleNameTaken or invalid terms: show which term is invalid and offer to edit the terms, never create a circle with undeclared penalty"
+  offline: "queue the draft circle on device and confirm creation on reconnect; do not invite members until confirmed"
+}
+
+operation ActivateCircle {
+  actor: Treasurer
+  input: [circle: Circle]
+  effect: "move Circle to active where id = circle"
+  failure: "CircleNotFull or terms undeclared: show how many positions are unfilled and offer to keep forming or reduce member_limit before activation"
+  offline: "refuse activation offline; show the forming circle read-only and offer to retry on reconnect"
+}
+
+operation CloseCircle {
+  actor: Treasurer
+  input: [circle: Circle]
+  effect: "move Circle to completed where id = circle"
+  failure: "RotationIncomplete or money outstanding: list unpaid cycles, penalties and disputes, and offer to finish the rotation first"
+  offline: "refuse closing offline; a circle is never closed from a stale device"
+}
+
+operation JoinCircle {
+  actor: Member
+  input: [circle: Circle, payout_position: Integer, joined_on: Date]
+  effect: "create Membership with status active"
+  failure: "CircleFull or PositionTaken: show the free positions and offer the nearest free position, never double-assign a position"
+  offline: "queue the join request and show it as pending; the position is only held once the server confirms"
+}
+
+operation InitializeMembershipLedger {
+  actor: Treasurer
+  input: [membership: Membership]
+  effect: "set Membership.credits to 0 where id = membership; set Membership.debits to 0 where id = membership"
+  failure: "LedgerAlreadyInitialized: show the existing credits and debits and refuse, never reset a live balance to zero"
+  offline: "queue ledger opening with the join; no contribution is confirmed against an unopened ledger"
+}
+
+operation ExitCircle {
+  actor: Member
+  input: [membership: Membership]
+  effect: "move Membership to exited where id = membership"
+  failure: "PayoutAlreadyReceived or rotation unfinished: explain the obligation to keep contributing and offer to raise a dispute or request a swap instead"
+  offline: "queue the exit request for treasurer review; membership stays active until confirmed"
+}
+
+operation SuspendMembership {
+  actor: Treasurer
+  input: [membership: Membership]
+  effect: "move Membership to suspended where id = membership"
+  failure: "MemberAlreadyPaidOutThisRotation: explain suspension cannot cancel the duty to contribute and offer penalty and dispute routes instead"
+  offline: "queue the suspension with its reason; it takes effect on sync and is audited with the queued time"
+}
+
+operation OpenCycle {
+  actor: Treasurer
+  input: [circle: Circle, cycle_number: Integer, opens_on: Date, closes_on: Date, payout_due_on: Date, pooled_amount: Money, recipient: Member]
+  effect: "create Cycle with status collecting"
+  failure: "CycleAlreadyOpen or recipient position mismatch: show the open cycle and whose turn it is, never open two cycles for one turn"
+  offline: "queue the cycle opening; contributions recorded offline still carry receipt codes and sync into the confirmed cycle"
+}
+
+operation RecordContribution {
+  actor: Treasurer
+  input: [membership: Membership, circle: Circle, cycle: Cycle, amount: Money, method: Text, source_receipt: Text optional, due_on: Date, recorded_on: Date]
+  effect: "create Contribution with status recorded"
+  failure: "DuplicateContribution or amount differs from declared contribution_amount: show the existing record and the declared amount, never record the same member twice for one cycle"
+  offline: "queue the record with its source receipt code; it is shown as recorded-not-confirmed until sync and treasurer confirmation"
+}
+
+operation ConfirmContribution {
+  actor: Treasurer
+  input: [contribution: Contribution, membership: Membership, amount: Money]
+  effect: "move Contribution to confirmed where id = contribution; increment Membership.credits by amount where id = membership"
+  failure: "ReceiptMismatch or already confirmed: show the recorded amount, method and receipt code and offer dispute or reversal, never credit twice"
+  offline: "refuse confirmation offline; queued records stay visible as unconfirmed so no balance is trusted from a stale device"
+}
+
+operation MarkContributionLate {
+  actor: Treasurer
+  input: [contribution: Contribution]
+  effect: "move Contribution to late where id = contribution"
+  failure: "AlreadyConfirmed: show the confirmation and receipt, and offer reversal only through a dispute"
+  offline: "queue the late marking with the date it was observed; penalty is only assessed after sync"
+}
+
+operation MarkContributionMissed {
+  actor: Treasurer
+  input: [contribution: Contribution]
+  effect: "move Contribution to missed where id = contribution"
+  failure: "AlreadyConfirmed or already waived: show the current standing and offer the dispute route"
+  offline: "queue the missed marking with the date it was observed; payout delay is only applied after sync"
+}
+
+operation ReverseContribution {
+  actor: Treasurer
+  input: [contribution: Contribution, membership: Membership, amount: Money]
+  effect: "move Contribution to reversed where id = contribution; increment Membership.debits by amount where id = membership"
+  failure: "PayoutAlreadyReleasedFromThisCycle: explain the money has left the pool and offer a dispute with a repayment plan instead of a silent reversal"
+  offline: "refuse reversal offline; reversals are audited corrections and need the live record"
+}
+
+operation CollectCashOffline {
+  actor: FieldAgent
+  input: [membership: Membership, circle: Circle, amount: Money, receipt_code: Text, collected_on: Date]
+  effect: "create OfflineCollection with status collected_offline"
+  failure: "ReceiptCodeReused or amount differs from declared contribution: refuse the receipt, show the declared amount, and issue a fresh receipt code in front of the member"
+  offline: "this is the offline path: store the collection and receipt code on device, show the member the queued receipt, sync later"
+}
+
+operation SyncOfflineCollection {
+  actor: FieldAgent
+  input: [collection: OfflineCollection, synced_on: Date]
+  effect: "move OfflineCollection to synced where id = collection; set OfflineCollection.synced_on to synced_on where id = collection"
+  failure: "DuplicateReceiptOnServer: mark the local copy duplicate, show the original synced record, never credit the member twice"
+  offline: "stay queued with the unsynced count visible; retry automatically on reconnect with the same receipt code"
+}
+
+operation AssessPenalty {
+  actor: Treasurer
+  input: [contribution: Contribution, membership: Membership, amount: Money, reason: Text, assessed_on: Date, due_on: Date]
+  effect: "create Penalty with status due; increment Membership.debits by amount where id = membership"
+  failure: "PenaltyAlreadyAssessed or amount above the declared penalty_amount: show the existing penalty and the declared amount, never stack a second penalty on one contribution"
+  offline: "queue the assessment; it is shown as pending and only debits the member after sync"
+}
+
+operation PayPenalty {
+  actor: Member
+  input: [penalty: Penalty, membership: Membership, amount: Money]
+  effect: "move Penalty to paid where id = penalty; increment Membership.credits by amount where id = membership"
+  failure: "MandateLimitExceeded or mandate expired: show the limit and expiry from the member mandate and offer to renew the mandate or hand cash to a field agent for a receipt"
+  offline: "queue the payment instruction; the penalty stays due until the movement is confirmed, and the member sees it as pending"
+}
+
+operation WaivePenalty {
+  actor: Treasurer
+  input: [penalty: Penalty, membership: Membership, amount: Money]
+  effect: "move Penalty to waived where id = penalty; increment Membership.credits by amount where id = membership"
+  failure: "PenaltyAlreadyPaid: explain a paid penalty is corrected by dispute and repayment, not by waiving"
+  offline: "queue the waiver with its reason; the debit is only undone after sync so balances never flicker"
+}
+
+operation SchedulePayout {
+  actor: Treasurer
+  input: [circle: Circle, cycle: Cycle, recipient: Member, amount: Money, scheduled_on: Date, payout_key: Text]
+  effect: "create Payout with status scheduled; set Circle.next_payout_on to scheduled_on where id = circle"
+  failure: "RecipientTurnMismatch or payout already scheduled for this cycle: show whose turn the rotation says it is and the existing schedule"
+  offline: "queue the schedule as a draft; the recipient sees a provisional date clearly marked unconfirmed"
+}
+
+operation ReleasePayout {
+  actor: Treasurer
+  input: [payout: Payout, membership: Membership, cycle: Cycle, amount: Money, paid_on: Date]
+  effect: "move Payout to paid where id = payout; set Payout.paid_on to paid_on where id = payout; move Cycle to paid_out where id = cycle; increment Membership.debits by amount where id = membership"
+  failure: "ContributionsIncomplete or mandate limit exceeded or recipient consent missing: delay the payout, name the missing contributions, and tell the recipient the new expected date"
+  offline: "refuse release offline; pooled money never moves from a stale device"
+}
+
+operation DelayPayout {
+  actor: Treasurer
+  input: [payout: Payout]
+  effect: "move Payout to delayed where id = payout"
+  failure: "PayoutAlreadyPaid: show the paid record and offer the dispute route, never rewrite a completed payout"
+  offline: "queue the delay notice; the recipient keeps seeing the last confirmed date marked as under review"
+}
+
+operation RequestSwap {
+  actor: Member
+  input: [circle: Circle, counterpart: Member, requester_position: Integer, counterpart_position: Integer, requested_on: Date]
+  effect: "create SwapRequest with status awaiting_counterpart"
+  failure: "CounterpartAlreadyPaidOut or same member: explain only future positions can swap and show which positions are still ahead"
+  offline: "queue the request; it is only sent to the counterpart after sync, and no position changes offline"
+}
+
+operation AcceptSwap {
+  actor: Member
+  input: [swap: SwapRequest]
+  effect: "move SwapRequest to accepted where id = swap"
+  failure: "SwapExpired or positions changed since the request: show the current positions and offer a fresh request"
+  offline: "queue the acceptance; both members see it as pending until sync, and positions do not change yet"
+}
+
+operation DeclineSwap {
+  actor: Member
+  input: [swap: SwapRequest]
+  effect: "move SwapRequest to declined where id = swap"
+  failure: "SwapAlreadyApplied: show the applied positions and offer a new swap request to swap back"
+  offline: "queue the decline; the requester sees it as pending until sync"
+}
+
+operation CancelSwap {
+  actor: Member
+  input: [swap: SwapRequest]
+  effect: "move SwapRequest to cancelled where id = swap"
+  failure: "SwapAlreadyAccepted: explain both consents now exist and offer a swap-back request or a dispute"
+  offline: "queue the cancellation; the counterpart is told on sync"
+}
+
+operation ApplySwap {
+  actor: Treasurer
+  input: [swap: SwapRequest, membership: Membership, counterpart_membership: Membership, requester_position: Integer, counterpart_position: Integer]
+  effect: "move SwapRequest to applied where id = swap; set Membership.payout_position to counterpart_position where id = membership; set Membership.payout_position to requester_position where id = counterpart_membership"
+  failure: "EitherPositionAlreadyPaidOut: keep both original positions, tell both members, and offer the next future positions instead"
+  offline: "refuse applying a swap offline; rotation order only changes on the live record"
+}
+
+operation RaiseDispute {
+  actor: Member
+  input: [circle: Circle, subject: Text, details: Text, raised_on: Date]
+  effect: "create Dispute with status raised"
+  failure: "DuplicateOpenDispute on the same subject: show the open dispute and offer to add details to it instead of opening a second one"
+  offline: "queue the dispute on device with its raised date; the treasurer sees it on sync and the member keeps a copy"
+}
+
+operation ResolveDispute {
+  actor: Treasurer
+  input: [dispute: Dispute, resolution: Text, resolved_on: Date]
+  effect: "move Dispute to resolved where id = dispute"
+  failure: "ResolutionEmpty or dispute already resolved: require a written resolution the member can read, and show the existing resolution"
+  offline: "queue the resolution; it is only final after sync so both sides read the same text"
+}
+
+operation GrantMandate {
+  actor: Member
+  input: [circle: Circle, max_per_transaction: Money, max_total: Money, currency: Text, expires_on: Date]
+  effect: "create Mandate with status active"
+  failure: "PerTransactionLimitAboveTotalLimit or expiry in the past: show both limits and offer corrected values, never grant an unbounded mandate"
+  offline: "queue the mandate grant; no money moves under it until it is confirmed on sync"
+}
+
+operation RevokeMandate {
+  actor: Member
+  input: [mandate: Mandate]
+  effect: "move Mandate to revoked where id = mandate"
+  failure: "MovementAlreadyInFlight: show the in-flight movement, revoke for everything after it, and audit both events"
+  offline: "queue the revocation at the front of the sync queue; the member sees revocation pending and no new movement is started from this device"
+}
+
+journey JoinAndSave {
+  steps: [choose_circle, JoinCircle, GrantMandate, my_balance, contribution_history, next_payout_date]
+  empty: "no circle to join yet: explain how a treasurer forms a circle, show the declared contribution and penalty terms before joining, offer to ask a treasurer for an invitation"
+  error: "position taken or circle full: show free positions and the next circle forming, never a dead end"
+  offline: "browse cached circle terms, queue the join and mandate, show both as pending until confirmed"
+}
+
+journey SwapPositions {
+  steps: [my_position, choose_counterpart, RequestSwap, AcceptSwap, swap_confirmation]
+  empty: "no future positions to swap with: explain every later position is taken or paid out and show the member their own payout date"
+  error: "counterpart declines or positions changed: keep the original position, show the current rotation, offer another counterpart"
+  offline: "queue the request or acceptance; positions only change after sync and treasurer application"
+}
+
+journey SettlePenalty {
+  steps: [penalty_notice, PayPenalty, penalty_receipt]
+  empty: "no penalty outstanding: show a clean standing and the next contribution due date"
+  error: "mandate limit exceeded: show the mandate limit and offer mandate renewal or cash to a field agent with a receipt"
+  offline: "queue the payment and show the penalty as pending settlement, never as settled"
+}
+
+journey RaiseAndTrackDispute {
+  steps: [contribution_history, RaiseDispute, dispute_status]
+  empty: "no disputes: show contribution history and how to dispute a record if one looks wrong"
+  error: "duplicate open dispute: open the existing dispute and offer to add details"
+  offline: "write the dispute offline and queue it with its date; the member keeps a copy"
+}
+
+journey LeaveCircle {
+  steps: [my_obligations, ExitCircle, exit_confirmation]
+  empty: "no active membership: show circles forming and how to join one"
+  error: "payout already received: show the remaining cycles owed and offer swap or dispute instead of exit"
+  offline: "queue the exit request for treasurer review; obligations stay visible"
+}
+
+journey RunCycle {
+  steps: [CreateCircle, ActivateCircle, InitializeMembershipLedger, OpenCycle, RecordContribution, ConfirmContribution, MarkContributionLate, MarkContributionMissed, AssessPenalty, SchedulePayout, ReleasePayout, audit_trail]
+  empty: "no circle yet: start with declared contribution, cycle length, member limit and penalty, then invite members"
+  error: "contributions incomplete at payout time: delay the payout, name the missing members to the treasurer, tell the recipient the new date"
+  offline: "record and queue with receipt codes; confirmation, penalty debit and payout release wait for the live record"
+}
+
+journey TreasurerDisputes {
+  steps: [dispute_queue, ResolveDispute, WaivePenalty, ReverseContribution, resolution_notice]
+  empty: "no open disputes: show the audit trail and the current cycle standing"
+  error: "resolution empty: require a written resolution before the dispute can close"
+  offline: "read cached disputes, queue resolutions; nothing is final until sync"
+}
+
+journey CollectAndSync {
+  steps: [choose_member, CollectCashOffline, queued_receipts, SyncOfflineCollection, sync_confirmation]
+  empty: "no collections queued: show members due this cycle and the declared contribution amount"
+  error: "duplicate receipt on sync: show the original record, mark the local copy duplicate, never credit twice"
+  offline: "collect cash with a receipt code, store on device, show the member the queued receipt and the unsynced count"
+}
+
+design CircleDesign {
+  palette: "warm cream ground, deep ink text, one deep green accent; bright daylight, calm and trustworthy, never dark or moody"
+  type: "one strong serif for headlines and amounts, one readable sans for body and records; five sizes maximum"
+  voice: "direct and warm, in plain words; every label says what happens next and what is still pending"
+  motion: "fast and physical; a confirmed contribution lands with weight, pending items sit visibly still, nothing floats or glows"
+  background: "#FFF8EC"
+  ink: "#1C1917"
+  accent: "#166534"
+  font: "Fraunces, Georgia, serif"
+  skin: warm
+  native_override: true
+  density: comfortable
+}
+
+surface MemberApp {
+  journeys: [JoinAndSave, SwapPositions, SettlePenalty, RaiseAndTrackDispute, LeaveCircle]
+  design: CircleDesign
+  actors: [Member]
+}
+
+surface TreasurerConsole {
+  journeys: [RunCycle, TreasurerDisputes]
+  design: CircleDesign
+  actors: [Treasurer]
+}
+
+surface FieldAgentApp {
+  journeys: [CollectAndSync]
+  design: CircleDesign
+  actors: [FieldAgent]
+}
+
+view MemberBalance {
+  entity: Membership
+  filter: "status = active"
+  actor: Member
+  empty: "no active membership yet: show circles forming and how to join"
+}
+
+view ContributionHistory {
+  entity: Contribution
+  sort: ["due_on desc"]
+  actor: Member
+  empty: "no contributions yet: show the first due date and the declared amount"
+}
+
+view NextPayout {
+  entity: Payout
+  filter: "status = scheduled"
+  sort: ["scheduled_on asc"]
+  actor: Member
+  empty: "no payout scheduled yet: show the current cycle and whose turn is next"
+}
+
+policy Money {
+  rule: "every payment, contribution, penalty and payout is audited with actor, amount, receipt or payout key and before-and-after standing; charges and payouts are idempotent on their key and never move twice; money only moves under a live consent mandate within its per-transaction and total limits"
+}
+
+policy Access {
+  rule: "members see their own balance, history and next payout date; treasurers see the whole circle they run; field agents see only members they collect from; nobody sees another member balance or mandate limits"
+}
+
+policy Audit {
+  rule: "full audit: every operation appends an immutable audit event with actor, time, device sync state and the record it changed; corrections are reversals and waivers, never edits or deletes; treasurer can export the circle audit trail"
+}
+
+policy Penalty {
+  rule: "the penalty amount is declared when the circle is formed and shown before joining; late or missed contributions incur exactly that declared penalty once per contribution, never compounding, and can delay payout until settled or waived by the treasurer"
+}
+
+policy OfflineSync {
+  rule: "offline cash collection always issues a unique receipt code in front of the member; sync is idempotent on receipt code; a queued record is never shown as confirmed and never credits a balance until treasurer confirmation"
+}
+
+policy Rotation {
+  rule: "payout order is the declared payout_position order; positions only change through a swap both members consented to and the treasurer applied; a member who received a payout keeps contributing until the rotation completes"
+}
+
+consent MemberMoneyMandate {
+  actor: Member
+  operations: [PayPenalty, GrantMandate, RevokeMandate]
+  limits: "per-transaction and total limits are the amounts the member declared in their Mandate for that circle, in the Mandate currency, until the Mandate expiry date; revocable any time; no movement above either limit and no default limit is invented"
+}
+
+consent TreasurerMoneyMandate {
+  actor: Treasurer
+  operations: [InitializeMembershipLedger, RecordContribution, ConfirmContribution, ReverseContribution, AssessPenalty, WaivePenalty, SchedulePayout, ReleasePayout, DelayPayout]
+  limits: "treasurer may only move pooled money up to the pooled amount of the current cycle, only to the scheduled recipient in rotation order, and only while that recipient mandate is live; every movement audited and idempotent on its key"
+}
+
+consent FieldAgentCashMandate {
+  actor: FieldAgent
+  operations: [CollectCashOffline, SyncOfflineCollection]
+  limits: "field agent may only record cash up to the declared contribution amount per member per cycle, always against a unique receipt code; field agents never release payouts or confirm balances"
+}
+
+workflow CyclePayout {
+  trigger: "cycle closes_on reached with contributions confirmed or penalties assessed"
+  steps: [SchedulePayout, ReleasePayout]
+  failure: "delay the payout, tell the recipient and the circle honestly which contributions are missing and the new expected date"
+  retry: "3 attempts, backoff"
+  compensation: [DelayPayout]
+}
+
+workflow LateContribution {
+  trigger: "contribution due date passes unpaid"
+  steps: [MarkContributionLate, MarkContributionMissed, AssessPenalty, DelayPayout]
+  failure: "keep the member standing as late or missed, tell the treasurer, and never assess the declared penalty twice"
+  retry: "3 attempts, backoff"
+  compensation: [WaivePenalty]
+}
+
+workflow OfflineSyncFlow {
+  trigger: "field agent device reconnects with queued receipts"
+  steps: [SyncOfflineCollection, RecordContribution, ConfirmContribution]
+  failure: "keep receipts queued on device with the unsynced count visible; a duplicate receipt is marked duplicate and never credits twice"
+  retry: "retry on every reconnect with the same receipt codes until the queue is empty"
+  compensation: [ReverseContribution]
+}
+
+workflow SwapFlow {
+  trigger: "counterpart accepts a swap request with both consents present"
+  steps: [AcceptSwap, ApplySwap]
+  failure: "keep both original positions and tell both members the swap did not apply and why"
+  retry: "2 attempts, backoff"
+  compensation: [CancelSwap]
+}
+
+logic PayoutRotation {
+  input: "circle, cycle_number and active memberships sorted by payout_position"
+  output: "recipient is the active member whose payout_position equals the cycle turn, skipping exited and completed memberships"
+  rule: "rotation order is fixed at activation and only changes through a consented and applied swap"
+}
+
+logic PenaltyAssessment {
+  input: "contribution status, due date and the circle declared penalty_amount"
+  output: "penalty due exactly once when a contribution is late or missed, for the declared amount, and payout may be delayed until it is settled or waived"
+  rule: "declared penalty only, once per contribution, never compounding"
+}
+
+budget OperationLatency {
+  metric: "operation latency"
+  limit: "200ms"
+}
+
+unknown PaymentProvider {
+  blocks: [ReleasePayout, PayPenalty]
+  question: "Which provider moves money at launch, for example Paystack or Flutterwave, or is launch cash and bank transfer only with treasurer confirmation?"
+  safe_default: cash_and_bank_transfer_only
+}
+
+unknown MandateLimitDefaults {
+  blocks: [GrantMandate, PayPenalty, ReleasePayout]
+  question: "What per-transaction and total mandate limits apply if a member does not choose their own, and in which currency are circle amounts declared?"
+  safe_default: no_default_member_must_declare_limits
+}
+
+unknown PayoutDelayRule {
+  blocks: [DelayPayout, ReleasePayout]
+  question: "How many late or missed contributions delay a payout, and may the treasurer cover a shortfall from a circle reserve instead of delaying?"
+  safe_default: delay_until_all_confirmed_or_penalty_assessed
+}
+
+unknown PenaltyCap {
+  blocks: [AssessPenalty]
+  question: "Is the declared penalty a fixed amount per circle or a percentage of the contribution, is there a cap, and is there a grace period before late becomes missed?"
+  safe_default: declared_fixed_amount_once_no_compounding
+}
+
+unknown MemberExitAfterPayout {
+  blocks: [ExitCircle, SuspendMembership]
+  question: "Can a member exit after receiving a payout before the rotation completes, and what guarantee replaces their remaining contributions?"
+  safe_default: exit_refused_until_rotation_complete
+}
+
+unknown IdentityVerification {
+  blocks: [JoinCircle, ReleasePayout]
+  question: "What identity verification is required to join a circle and to receive a pooled payout, and who checks it?"
+  safe_default: treasurer_verified_in_person
+}

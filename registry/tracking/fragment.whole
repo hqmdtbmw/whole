@@ -1,0 +1,152 @@
+# Tracking capability, extracted from examples/logistics.whole
+# (ParcelDesk): parcel booking, courier capacity, and the delivery
+# lifecycle with a recorded handover at every step. Couriers never
+# handle money here; pair with `use payments` to charge a fee.
+# Host must declare: actor Customer, actor Courier, actor Dispatcher.
+
+entity Parcel {
+  fields: [tracking_code: Text unique, sender: Text, recipient: Text, pickup_address: Text, dropoff_address: Text, weight_kg: Decimal, declared_value: Money, status: Status]
+  lifecycle: [booked, in_delivery, delivered, returned, cancelled]
+  invariant: "tracking_code is unique for every parcel"
+  invariant: "declared_value never goes below zero"
+  privacy: "visible to the booking Customer, the assigned Courier, and the Dispatcher"
+}
+
+entity Courier {
+  fields: [name: Text, phone: Phone unique, vehicle: Text, capacity: Quantity, active_deliveries: Quantity, status: Status]
+  lifecycle: [available, on_route, off_duty, suspended]
+  invariant: "phone is unique for every courier"
+  invariant: "capacity never goes below zero"
+  invariant: "active_deliveries never goes below zero"
+  invariant: "active_deliveries never exceeds capacity"
+  privacy: "name, vehicle and phone visible to the Customer only while their delivery is active; full roster visible to Dispatcher"
+}
+
+entity Delivery {
+  fields: [reference: Text unique, parcel: Parcel, courier: Courier, pickup_window: TimeRange, fee: Money, attempts: Quantity, status: Status]
+  lifecycle: [assigned, picked_up, in_transit, out_for_delivery, delivered, failed, returned, cancelled]
+  invariant: "reference is unique for every delivery"
+  invariant: "attempts never goes below zero"
+  invariant: "fee never goes below zero"
+  invariant: "a parcel has at most one active delivery at any time"
+  privacy: "visible to the booking Customer, the assigned Courier, and the Dispatcher; recipient sees status and window only"
+}
+
+operation BookParcel {
+  actor: Customer
+  input: [tracking_code: Text, sender: Text, recipient: Text, pickup_address: Text, dropoff_address: Text, weight_kg: Decimal, declared_value: Money]
+  effect: "create Parcel with status booked"
+  failure: "DuplicateTrackingCode: open the existing parcel instead of booking a second one"
+  offline: "book on device with the tracking code shown, confirm the pickup window on reconnect"
+}
+
+operation RegisterCourier {
+  actor: Dispatcher
+  input: [name: Text, phone: Phone, vehicle: Text, capacity: Quantity, active_deliveries: Quantity]
+  effect: "create Courier with status available"
+  failure: "DuplicatePhone: a courier with that phone exists, open the roster record instead"
+  offline: "register on the dispatch device, sync the roster on reconnect, earliest record wins"
+}
+
+operation AssignDelivery {
+  actor: Dispatcher
+  input: [reference: Text, parcel: Parcel, courier: Courier, pickup_window: TimeRange, fee: Money, attempts: Quantity]
+  requires: "parcel has no active delivery and courier active_deliveries is below capacity"
+  effect: "create Delivery with status assigned; increment Courier.active_deliveries by 1"
+  failure: "CourierAtCapacity: offer the next courier with room or a later pickup window, never overload a courier"
+  offline: "assign on the dispatch board offline, courier sees the assignment on reconnect, custody unchanged until pickup"
+}
+
+operation MarkPickedUp {
+  actor: Courier
+  input: [delivery: Delivery]
+  requires: "delivery is assigned to this courier and the parcel tracking code matches"
+  effect: "move Delivery to picked_up"
+  failure: "WrongParcel: tracking code does not match the assignment, keep custody with the sender and call dispatch"
+  offline: "record pickup on device with timestamp and tracking code, sync when signal returns"
+}
+
+operation MarkInTransit {
+  actor: Courier
+  input: [delivery: Delivery]
+  effect: "move Delivery to in_transit"
+  failure: "NotPickedUp: record pickup first, custody must never skip a handover"
+  offline: "record departure on device, customer sees last synced status labelled honestly until sync"
+}
+
+operation MarkOutForDelivery {
+  actor: Courier
+  input: [delivery: Delivery]
+  effect: "move Delivery to out_for_delivery"
+  failure: "NotInTransit: confirm the parcel is on the vehicle before promising arrival"
+  offline: "record the final leg on device, recipient window shown from the last synced plan"
+}
+
+operation ConfirmDelivered {
+  actor: Courier
+  input: [delivery: Delivery, courier: Courier, recipient_name: Text]
+  requires: "recipient name or delivery code matches the booking"
+  effect: "move Delivery to delivered; decrement Courier.active_deliveries by 1"
+  failure: "RecipientMismatch: keep the parcel, record the attempt, and call dispatch before handing over"
+  offline: "capture recipient name and timestamp on device, close the delivery on reconnect, custody record kept locally"
+}
+
+operation MarkFailed {
+  actor: Courier
+  input: [delivery: Delivery, reason: Text]
+  effect: "move Delivery to failed; increment Delivery.attempts by 1"
+  failure: "ReasonRequired: a failed attempt needs a reason the customer can act on"
+  offline: "record the failed attempt and reason on device, customer is notified on reconnect"
+}
+
+operation ScheduleReturn {
+  actor: Dispatcher
+  input: [delivery: Delivery, courier: Courier]
+  requires: "delivery has failed or the customer asked for return, and the sender address is confirmed"
+  effect: "move Delivery to returned; decrement Courier.active_deliveries by 1"
+  failure: "SenderUnreachable: hold the parcel at the depot and keep the return open, never abandon it"
+  offline: "queue the return on the dispatch board, courier keeps custody until the return is confirmed on reconnect"
+}
+
+operation CancelDelivery {
+  actor: Dispatcher
+  input: [delivery: Delivery, reason: Text]
+  requires: "parcel is not yet picked up, or custody is handed back and recorded"
+  effect: "move Delivery to cancelled"
+  failure: "AlreadyPickedUp: schedule a return instead, custody must be handed back before closing"
+  offline: "queue the cancellation, courier is told on reconnect and keeps custody until then"
+}
+
+operation GoOffDuty {
+  actor: Courier
+  input: [courier: Courier]
+  requires: "courier has no active deliveries"
+  effect: "move Courier to off_duty"
+  failure: "ActiveDeliveriesRemain: finish or hand back active parcels before going off duty"
+  offline: "record off-duty on device, dispatch sees it on reconnect and assigns nothing new meanwhile"
+}
+
+policy Custody {
+  rule: "every handover is recorded with actor, tracking code and timestamp, offline records sync in the order they happened, and custody gaps are flagged to dispatch"
+}
+
+consent LocationSharing {
+  actor: Courier
+  operations: [MarkPickedUp, MarkInTransit, MarkOutForDelivery, ConfirmDelivered]
+  limits: "location shared with Dispatcher and the booking Customer only while a delivery is active, never off duty, revocable anytime"
+  revocable: "Courier can pause sharing in the app, dispatch is told immediately and assignments continue by status updates"
+}
+
+workflow FailedDeliveryRetry {
+  trigger: "a delivery is marked failed"
+  steps: [notify_customer, choose_new_window, MarkOutForDelivery]
+  failure: "customer unreachable after the retry: hold at the depot, keep the parcel tracked, escalate to dispatch"
+  retry: "one more attempt in the next agreed window, then the return path starts"
+  compensation: "return the parcel to the sender with custody recorded at each handover and release the courier capacity"
+}
+
+logic AssignmentRule {
+  input: [parcel, capacity, active_deliveries]
+  output: [assignment_decision]
+  rule: "assign only when active_deliveries is below capacity, the vehicle fits the parcel weight, and the parcel has no active delivery"
+}

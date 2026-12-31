@@ -1,0 +1,446 @@
+# Clinic referral + ambulance network (blind authoring round 3, agent B)
+# One dispatch operation: guard binds urgency to the deposit requirement
+# (emergency => deposit_required_minor may be 0, never blocked; non-emergency
+# => a positive deposit is required and the deposit money rule enforces it).
+
+product ClinicReferralNetwork {
+  outcome: "A rural clinic refers a patient to the district hospital, an ambulance is dispatched without payment ever blocking an emergency, and patient and family are notified at every step."
+  non_goals: [clinical_diagnosis, hospital_bed_management, insurance_claims, public_taxi_booking]
+  targets: [web, server, agent_mcp]
+}
+
+actor Clinician
+actor Dispatcher
+actor Driver
+actor HospitalAdmin
+actor Patient
+
+entity Referral {
+  fields: [reference: Text, patient: Patient, clinician_name: Text, clinic_name: Text, destination_hospital: Text, urgency: Enum[emergency, urgent, routine], reason: Text, deposit_required_minor: Money, notification_consent: Boolean, decision_reason: Text optional, status: Status]
+  lifecycle: [pending, accepted, dispatched, delivered, rejected, cancelled]
+  invariant: "deposit_required_minor is never negative"
+  invariant: "composite: distinct [reference] where status in [pending, dispatched, delivered]"
+  privacy: "visible to the referring clinician, hospital admin, assigned dispatcher and driver, and the patient; never public"
+}
+
+entity ReferralDeposit {
+  fields: [reference: Text unique, referral_reference: Text, payer_name: Text, amount_minor: Money, status: Status]
+  lifecycle: [recorded, confirmed, refunded, voided]
+  invariant: "amount_minor is never negative"
+  invariant: "reference is unique"
+  privacy: "visible to the patient who paid, the referring clinician and hospital admin"
+}
+
+entity Ambulance {
+  fields: [plate: Text unique, driver_name: Text, base_location: Text, availability: Enum[available, assigned, en_route, arrived, patient_loaded, delivered, out_of_service], status: Status]
+  lifecycle: [registered, active, retired]
+  invariant: "plate is unique"
+  privacy: "visible to dispatcher, drivers and hospital admin; patients see only their assigned ambulance plate and driver name"
+}
+
+entity AmbulanceDispatch {
+  fields: [reference: Text unique, referral_reference: Text, ambulance_plate: Text, driver_name: Text, status: Status]
+  lifecycle: [assigned, en_route, arrived, patient_loaded, delivered, cancelled]
+  invariant: "reference is unique"
+  invariant: "composite: distinct [referral_reference] where status in [assigned, en_route, arrived, patient_loaded]"
+  privacy: "visible to dispatcher, the assigned driver, hospital admin, referring clinician and the patient"
+}
+
+entity ReferralBill {
+  fields: [reference: Text unique, referral_reference: Text, total_minor: Money, clinic_minor: Money, hospital_minor: Money, ambulance_minor: Money, status: Status]
+  lifecycle: [issued, settled, voided]
+  invariant: "total_minor is never negative"
+  invariant: "reference is unique"
+  privacy: "visible to hospital admin, the referring clinic and the patient; split shares visible to each party owed"
+}
+
+entity ConsentRecord {
+  fields: [reference: Text, patient: Patient, channel: Enum[sms, voice_call], status: Status]
+  lifecycle: [granted, revoked]
+  invariant: "reference is unique"
+  privacy: "visible to the patient and hospital admin only"
+}
+
+operation CreateReferral {
+  actor: Clinician
+  input: [reference: Text, patient: Patient, clinician_name: Text, clinic_name: Text, destination_hospital: Text, urgency: Enum[emergency, urgent, routine], reason: Text, deposit_required_minor: Money, notification_consent: Boolean]
+  effect: "create Referral with status pending"
+  failure: "DuplicateReference: show the existing referral with that reference and offer to open it instead of creating a second one"
+  offline: "queue on the clinic device with its reference and sync in order when connectivity returns; the queued referral is visible locally as pending sync"
+  guard: "urgency = emergency or deposit_required_minor > 0"
+}
+
+operation AcceptReferral {
+  actor: HospitalAdmin
+  input: [reference: Text, decision_reason: Text]
+  effect: "move Referral to accepted where reference = reference; set Referral.decision_reason to decision_reason where reference = reference"
+  failure: "ReferralNotPending: show the current status and who decided it, offer to open the referral instead of deciding twice"
+  offline: "refuse while offline and say the decision must sync before dispatch; retry when connectivity returns"
+}
+
+operation RejectReferral {
+  actor: HospitalAdmin
+  input: [reference: Text, decision_reason: Text]
+  effect: "move Referral to rejected where reference = reference; set Referral.decision_reason to decision_reason where reference = reference"
+  failure: "ReferralNotPending: show the current status and who decided it, offer to open the referral instead of deciding twice"
+  offline: "refuse while offline and say the decision must sync before the clinic is told; retry when connectivity returns"
+}
+
+operation CancelReferral {
+  actor: Clinician
+  input: [reference: Text]
+  effect: "move Referral to cancelled where reference = reference"
+  failure: "ReferralAlreadyDelivered: a delivered referral cannot be cancelled; offer to open the delivery record"
+  offline: "queue the cancellation and sync when connectivity returns; warn that an ambulance may already be moving"
+}
+
+operation RecordDeposit {
+  actor: Patient
+  input: [reference: Text, referral_reference: Text, payer_name: Text, amount_minor: Money]
+  effect: "create ReferralDeposit with status recorded"
+  failure: "DuplicateReference: show the existing deposit with that reference and offer its receipt instead of recording twice"
+  offline: "queue on the device and sync when connectivity returns; the deposit counts only once confirmed after sync"
+}
+
+operation ConfirmDeposit {
+  actor: HospitalAdmin
+  input: [reference: Text]
+  effect: "move ReferralDeposit to confirmed where reference = reference"
+  failure: "DepositNotRecorded: show the deposit current status and offer to open it instead of confirming twice"
+  offline: "refuse while offline; a deposit is confirmed only against the synced ledger"
+}
+
+operation RegisterAmbulance {
+  actor: Dispatcher
+  input: [plate: Text, driver_name: Text, base_location: Text, availability: Enum[available, assigned, en_route, arrived, patient_loaded, delivered, out_of_service]]
+  effect: "create Ambulance with status registered"
+  failure: "DuplicatePlate: show the ambulance already registered with that plate and offer to open it"
+  offline: "queue the registration and sync when connectivity returns; it cannot be dispatched until synced and activated"
+}
+
+operation ActivateAmbulance {
+  actor: Dispatcher
+  input: [plate: Text]
+  effect: "move Ambulance to active where plate = plate"
+  failure: "AmbulanceNotRegistered: show the ambulance current status and offer to open its record"
+  offline: "refuse while offline so dispatch never assigns an ambulance the network cannot see"
+}
+
+operation DispatchAmbulance {
+  actor: Dispatcher
+  input: [reference: Text, referral_reference: Text, ambulance_plate: Text, driver_name: Text, urgency: Enum[emergency, urgent, routine], deposit_required_minor: Money]
+  effect: "create AmbulanceDispatch with status assigned; move Referral to dispatched where reference = referral_reference"
+  failure: "DepositNotConfirmed: show the confirmed total against the required deposit and offer to record or confirm a deposit; an emergency referral has deposit_required_minor 0 and is never blocked"
+  offline: "emergency dispatch queues and the driver is phoned; non-emergency dispatch refuses while offline until the confirmed deposit can be verified"
+  guard: "urgency = emergency or deposit_required_minor > 0"
+  money: "deposit entity=ReferralDeposit ref=referral_reference reference_field=referral_reference amount_field=amount_minor required=deposit_required_minor accepted=[confirmed]"
+}
+
+operation MarkEnRoute {
+  actor: Driver
+  input: [reference: Text]
+  effect: "move AmbulanceDispatch to en_route where reference = reference"
+  failure: "DispatchNotAssigned: show the trip current status and offer to call dispatch instead of guessing"
+  offline: "queue the status update on the driver device and sync in order when connectivity returns"
+}
+
+operation MarkArrived {
+  actor: Driver
+  input: [reference: Text]
+  effect: "move AmbulanceDispatch to arrived where reference = reference"
+  failure: "DispatchNotEnRoute: show the trip current status and offer to call dispatch instead of guessing"
+  offline: "queue the status update on the driver device and sync in order when connectivity returns"
+}
+
+operation MarkPatientLoaded {
+  actor: Driver
+  input: [reference: Text]
+  effect: "move AmbulanceDispatch to patient_loaded where reference = reference"
+  failure: "DispatchNotArrived: show the trip current status and offer to call dispatch instead of guessing"
+  offline: "queue the status update on the driver device and sync in order when connectivity returns"
+}
+
+operation MarkDelivered {
+  actor: Driver
+  input: [reference: Text, referral_reference: Text]
+  effect: "move AmbulanceDispatch to delivered where reference = reference; move Referral to delivered where reference = referral_reference"
+  failure: "DispatchNotLoaded: show the trip current status and offer to call dispatch instead of guessing"
+  offline: "queue the delivery confirmation and sync when connectivity returns; hospital handover is never blocked by sync"
+}
+
+operation IssueBill {
+  actor: HospitalAdmin
+  input: [reference: Text, referral_reference: Text, total_minor: Money]
+  effect: "create ReferralBill with status issued"
+  failure: "DuplicateReference: show the bill already issued with that reference and offer to open it instead of billing twice"
+  offline: "refuse while offline; billing is issued only against the synced referral record"
+  guard: "total_minor > 0"
+  money: "split total=total_minor parts=[clinic_minor:20, hospital_minor:50, ambulance_minor:30]"
+}
+
+operation SettleBill {
+  actor: HospitalAdmin
+  input: [reference: Text]
+  effect: "move ReferralBill to settled where reference = reference"
+  failure: "BillNotIssued: show the bill current status and offer to open it instead of settling twice"
+  offline: "refuse while offline; settlement is recorded only against the synced ledger"
+}
+
+operation GrantNotificationConsent {
+  actor: Patient
+  input: [reference: Text, patient: Patient, patient_phone: Phone, channel: Enum[sms, voice_call]]
+  effect: "create ConsentRecord with status granted"
+  failure: "DuplicateReference: show the existing consent record and offer to update its channel instead"
+  offline: "queue the consent on the device and sync when connectivity returns; no notifications are sent until consent is synced"
+}
+
+operation RevokeNotificationConsent {
+  actor: Patient
+  input: [reference: Text]
+  effect: "move ConsentRecord to revoked where reference = reference"
+  failure: "ConsentNotGranted: show the consent current status; notifications are already off"
+  offline: "queue the revocation and sync when connectivity returns; stop notifications on this device immediately"
+}
+
+journey ReferPatient {
+  steps: [referral_form, CreateReferral, queued_or_pending_confirmation, CancelReferral]
+  empty: "no referrals yet: show how to refer the first patient and what the hospital needs to decide"
+  error: "referral could not be saved: keep every typed field, show the reason and offer retry or save as queued"
+  offline: "complete the form offline; the referral queues with its reference and syncs in order when connectivity returns"
+}
+
+journey DecideReferral {
+  steps: [pending_referrals_queue, AcceptReferral, RejectReferral, decision_confirmation]
+  empty: "no pending referrals: show recently decided referrals and when the queue last synced"
+  error: "decision could not be recorded: show the referral current status and offer to reopen it, never decide blind"
+  offline: "show the last synced queue read-only and say decisions need connectivity so dispatch is never misled"
+}
+
+journey DispatchAmbulance {
+  steps: [accepted_referrals_queue, RegisterAmbulance, ActivateAmbulance, DispatchAmbulance, dispatch_confirmation]
+  empty: "no accepted referrals waiting: show ambulance availability and recently dispatched trips"
+  error: "dispatch refused: show whether it was deposit, availability or urgency, and the exact next step for each"
+  offline: "emergency dispatch queues and the driver is phoned; non-emergency dispatch waits until the deposit can be verified"
+}
+
+journey DeliverPatient {
+  steps: [trip_detail, MarkEnRoute, MarkArrived, MarkPatientLoaded, MarkDelivered, delivered_confirmation]
+  empty: "no trip assigned: show when dispatch last checked in and offer to call dispatch"
+  error: "status update refused: show the trip current status and offer to call dispatch, never skip a step silently"
+  offline: "each status tap queues in order on the device and syncs when connectivity returns; care never waits for sync"
+}
+
+journey PatientDepositAndConsent {
+  steps: [deposit_form, RecordDeposit, GrantNotificationConsent, RevokeNotificationConsent, receipt_and_consent_status]
+  empty: "no deposit or consent yet: explain what the deposit covers, that emergencies are never blocked by payment, and ask for notification consent"
+  error: "deposit could not be recorded: keep the amount and reference, show the reason and offer retry; never charge twice for one reference"
+  offline: "queue the deposit and consent on the device; both count only once synced and, for the deposit, confirmed"
+}
+
+journey BillingDesk {
+  steps: [billing_queue, ConfirmDeposit, IssueBill, SettleBill, billing_summary]
+  empty: "no bills or deposits waiting: show settled totals by clinic, hospital and ambulance service"
+  error: "billing action refused: show the record current status and amounts, offer to reopen it instead of re-entering money"
+  offline: "show the last synced billing summary read-only; confirming deposits and issuing bills need connectivity"
+}
+
+design ClinicDesign {
+  palette: "warm paper ground, deep green-black ink, one emergency red accent; bright daylight, calm and legible in sun"
+  type: "one strong grotesque for headlines, one highly legible sans for body; five sizes maximum, large tap targets"
+  voice: "direct and calm; every label says what happens next and who is told"
+  motion: "fast and physical; status changes land with weight, nothing floats or glows"
+  background: "#FAF6EC"
+  ink: "#14201A"
+  accent: "#B42318"
+  font: "Atkinson Hyperlegible, sans-serif"
+  skin: technical
+  native_override: true
+  dark: false
+  density: comfortable
+}
+
+surface ClinicSurface {
+  journeys: [ReferPatient]
+  design: ClinicDesign
+  actors: [Clinician]
+}
+
+surface HospitalSurface {
+  journeys: [DecideReferral, DispatchAmbulance, BillingDesk]
+  design: ClinicDesign
+  actors: [HospitalAdmin, Dispatcher]
+}
+
+surface DriverSurface {
+  journeys: [DeliverPatient]
+  design: ClinicDesign
+  actors: [Driver]
+}
+
+surface PatientSurface {
+  journeys: [PatientDepositAndConsent]
+  design: ClinicDesign
+  actors: [Patient]
+}
+
+view PendingReferrals {
+  entity: Referral
+  filter: "status = pending"
+  actor: HospitalAdmin
+  empty: "No referrals are waiting for a decision. Recently decided referrals are listed below."
+}
+
+view AmbulanceStatus {
+  entity: AmbulanceDispatch
+  filter: "status in [assigned, en_route, arrived, patient_loaded]"
+  actor: Dispatcher
+  empty: "No ambulance is on a trip right now. Registered ambulances and their availability are listed below."
+}
+
+view BillingSummary {
+  entity: ReferralBill
+  group_by: [status]
+  aggregate: ["count as bills", "sum(total_minor) as total_billed_minor", "sum(clinic_minor) as clinic_share_minor", "sum(hospital_minor) as hospital_share_minor", "sum(ambulance_minor) as ambulance_share_minor"]
+  actor: HospitalAdmin
+  empty: "No bills have been issued yet. Bills appear here once a referral is delivered and billed."
+}
+
+policy Money {
+  rule: "all amounts are exact minor units of the district currency; every deposit, bill and split is audited and idempotent by reference; emergency referrals are never blocked by payment; non-emergency dispatch requires a confirmed deposit covering deposit_required_minor; the referral fee splits 20 clinic, 50 hospital, 30 ambulance service until the parties agree otherwise"
+}
+
+policy Access {
+  rule: "role-based access: clinicians create and cancel their referrals, hospital admin accepts rejects confirms deposits and bills, dispatchers register ambulances and dispatch, drivers update only their trip status, patients record deposits and grant or revoke notification consent; nobody acts outside their role"
+}
+
+policy Audit {
+  rule: "every referral decision, deposit, dispatch, status update, bill and consent change is written to the automatic audit trail with actor, time and before and after status; the audit trail is never edited by hand"
+}
+
+policy OfflineSync {
+  rule: "rural clinic and driver devices are offline-first: referrals, deposits, consent and trip status queue locally with their reference and sync in order; money confirmation, hospital decisions and non-emergency dispatch require the synced ledger; emergency care and handover never wait for sync"
+}
+
+policy EmergencyCare {
+  rule: "an emergency referral is accepted, dispatched and delivered without any payment check at any step; billing happens after delivery and never gates care"
+}
+
+consent NotificationConsent {
+  actor: Patient
+  operations: [CreateReferral, AcceptReferral, RejectReferral, DispatchAmbulance, MarkEnRoute, MarkArrived, MarkPatientLoaded, MarkDelivered]
+  limits: "notifications about this referral only, on the consented channel; revocable any time; no marketing, ever"
+}
+
+consent DepositConsent {
+  actor: Patient
+  operations: [RecordDeposit]
+  limits: "one deposit per reference up to the declared deposit_required_minor for this referral; revocable before confirmation; emergencies never require it"
+}
+
+notification ReferralReceivedNotice {
+  channel: sms
+  consent: NotificationConsent
+  operation: CreateReferral
+  template: "Your referral has been sent to the district hospital. We will tell you when they decide."
+}
+
+notification ReferralAcceptedNotice {
+  channel: sms
+  consent: NotificationConsent
+  operation: AcceptReferral
+  template: "The district hospital has accepted your referral. An ambulance is being arranged."
+}
+
+notification ReferralRejectedNotice {
+  channel: sms
+  consent: NotificationConsent
+  operation: RejectReferral
+  template: "The district hospital could not accept your referral. Your clinic will explain the reason and next steps."
+}
+
+notification AmbulanceDispatchedNotice {
+  channel: sms
+  consent: NotificationConsent
+  operation: DispatchAmbulance
+  template: "An ambulance has been dispatched for you. We will tell you when it is on its way."
+}
+
+notification AmbulanceEnRouteNotice {
+  channel: sms
+  consent: NotificationConsent
+  operation: MarkEnRoute
+  template: "Your ambulance is on its way to the clinic."
+}
+
+notification AmbulanceArrivedNotice {
+  channel: sms
+  consent: NotificationConsent
+  operation: MarkArrived
+  template: "Your ambulance has arrived at the clinic."
+}
+
+notification PatientLoadedNotice {
+  channel: sms
+  consent: NotificationConsent
+  operation: MarkPatientLoaded
+  template: "The patient is loaded and leaving for the district hospital."
+}
+
+notification PatientDeliveredNotice {
+  channel: sms
+  consent: NotificationConsent
+  operation: MarkDelivered
+  template: "The patient has been delivered to the district hospital."
+}
+
+workflow ReferralToDelivery {
+  trigger: "referral accepted by hospital admin"
+  steps: [DispatchAmbulance, MarkEnRoute, MarkArrived, MarkPatientLoaded, MarkDelivered, IssueBill]
+  failure: "keep the referral and trip visible with their true status, tell clinic and family honestly, and escalate to hospital admin"
+  retry: "3 attempts with backoff for notification and sync steps; dispatch itself is never auto-retried blind"
+  compensation: [CancelReferral]
+}
+
+workflow OfflineQueueSync {
+  trigger: "connectivity restored on a clinic or driver device"
+  steps: [CreateReferral, RecordDeposit, GrantNotificationConsent]
+  failure: "keep unsynced items queued and visible locally with their references; never drop or silently reorder them"
+  retry: "sync queued items in order with backoff until the server acknowledges each reference"
+  compensation: [CancelReferral]
+}
+
+integration SmsGateway {
+  provider: "district SMS provider chosen by hospital admin"
+  purpose: "deliver consented referral and ambulance notifications to patient and family phones"
+  failure: "queue and retry with backoff; if delivery still fails, flag the referral for a voice call and record it in the audit trail"
+}
+
+logic DepositGate {
+  input: "referral urgency, deposit_required_minor, confirmed deposits for the referral"
+  output: "emergency dispatch always allowed; non-emergency dispatch allowed only when confirmed deposits cover deposit_required_minor"
+  rule: "payment never blocks an emergency; a non-emergency ambulance does not move before its deposit is confirmed"
+}
+
+logic BillingSplit {
+  input: "referral fee total_minor"
+  output: "clinic 20 percent, hospital 50 percent, ambulance service 30 percent, exact to the minor unit"
+  rule: "shares are computed by the split money rule on IssueBill, never typed by hand"
+}
+
+unknown BillingSplitPercentages {
+  blocks: [IssueBill]
+  question: "What percentages of the referral fee go to the clinic, the hospital and the ambulance service?"
+  safe_default: "20 clinic, 50 hospital, 30 ambulance"
+}
+
+unknown DepositTariff {
+  blocks: [CreateReferral, DispatchAmbulance]
+  question: "How is deposit_required_minor set for a non-emergency referral: flat tariff, distance based, or clinician declared?"
+  safe_default: "clinician declares it on the referral"
+}
+
+unknown SmsProviderChoice {
+  blocks: [CreateReferral]
+  question: "Which SMS provider delivers patient notifications, and who pays per message?"
+  safe_default: "queue notices until chosen"
+}

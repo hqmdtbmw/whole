@@ -1,0 +1,57 @@
+# Registry demo product 2: inventory + payments + tracking composed
+# into a shop that sells from stock, charges, and delivers by courier.
+# Expand with whole.registry.expand_use(source, "registry"), then
+# check/simulate/build as usual. Lives here, not in examples/, so the
+# benchmark (which auto-discovers examples/*.whole) does not pick up
+# an unexpanded file. For the fees composition (fees depends on
+# payments), see tests/test_modules_v06.py.
+
+product CornerShopDelivery {
+  outcome: "The owner tracks stock, the cashier sells and charges, and a courier delivers the parcel with every handover recorded, online or offline."
+  non_goals: [marketplace, multi_branch, international_customs]
+  targets: [web, android, server, agent_mcp]
+}
+
+actor Owner
+actor Cashier
+actor Customer
+actor Courier
+actor Dispatcher
+
+use inventory
+use payments@1.0.0
+use tracking
+
+journey SellPayDeliver {
+  steps: [check_stock, SellItem, Pay, BookParcel, AssignDelivery, MarkPickedUp, MarkInTransit, MarkOutForDelivery, ConfirmDelivered, receipt]
+  empty: "shelf empty: show what arrives tomorrow and offer to book the delivery for then, never a dead end"
+  error: "payment failed or delivery failed: order and parcel kept, retry, pay cash, or schedule a return"
+  offline: "sell and record handovers now, reconcile stock, charge and custody on reconnect, status shown honestly"
+}
+
+journey RestockAndDispatch {
+  steps: [AddProduct, RegisterCourier, watch_board, ScheduleReturn, ArchiveProduct]
+  empty: "no stock or couriers yet: add a product and register a courier first"
+  error: "duplicate sku or courier at capacity: open the existing record or offer the next courier, never double-book"
+  offline: "run the counter and dispatch board from the last synced state labelled honestly, queue changes"
+}
+
+design ShopRouteDesign {
+  palette: "warm paper ground, deep green ink, one leaf accent; bright daylight, never dark or moody"
+  type: "one strong grotesque for headlines, one readable sans for body; five sizes maximum"
+  voice: "plain and quick; every label says what happens next"
+  motion: "fast and physical; a sale and a handover land with weight, nothing floats or glows"
+  background: "#F2EFE3"
+  ink: "#14231A"
+  accent: "#1F7A44"
+  font: "Inter, system-ui, sans-serif"
+}
+
+surface CounterApp {
+  journeys: [SellPayDeliver, RestockAndDispatch]
+  design: ShopRouteDesign
+}
+
+policy Access {
+  rule: "actors see only their own data unless Owner; dispatchers see the whole delivery board"
+}

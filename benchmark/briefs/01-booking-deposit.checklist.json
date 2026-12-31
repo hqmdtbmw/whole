@@ -1,0 +1,368 @@
+{
+  "brief_id": "01-booking-deposit",
+  "title": "SlotBook appointment booking with deposits",
+  "hidden": true,
+  "note": "Scorer-only. Never shown to the model. An item passes when ANY signal for the submission kind appears in the graph/source corpus (case-insensitive substring, or re:<regex>). Coverage proxy only; PROTOCOL.md blind review gates the headline verdict.",
+  "items": [
+    {
+      "id": "j_book_slot",
+      "category": "journeys",
+      "description": "Customer books a chosen service/practitioner/time",
+      "whole_signals": [
+        "book",
+        "appointment",
+        "slot"
+      ],
+      "conventional_signals": [
+        "book",
+        "appointment",
+        "slot"
+      ]
+    },
+    {
+      "id": "j_cancel_booking",
+      "category": "journeys",
+      "description": "Customer cancels and the slot is freed",
+      "whole_signals": [
+        "cancel"
+      ],
+      "conventional_signals": [
+        "cancel"
+      ]
+    },
+    {
+      "id": "j_pay_deposit",
+      "category": "journeys",
+      "description": "Deposit/payment confirms the booking",
+      "whole_signals": [
+        "deposit",
+        "pay",
+        "payment",
+        "charge"
+      ],
+      "conventional_signals": [
+        "deposit",
+        "pay",
+        "payment",
+        "charge"
+      ]
+    },
+    {
+      "id": "j_owner_day_view",
+      "category": "journeys",
+      "description": "Owner/practitioner sees the day's bookings",
+      "whole_signals": [
+        "owner",
+        "practitioner",
+        "barber",
+        "schedule",
+        "day view",
+        "today"
+      ],
+      "conventional_signals": [
+        "owner",
+        "practitioner",
+        "barber",
+        "schedule",
+        "day view",
+        "today"
+      ]
+    },
+    {
+      "id": "b_empty_no_times",
+      "category": "branches",
+      "description": "Empty state: no free times offers a next step",
+      "whole_signals": [
+        "empty",
+        "no slots",
+        "no free",
+        "no times",
+        "no availability"
+      ],
+      "conventional_signals": [
+        "empty",
+        "no slots",
+        "no free",
+        "no times",
+        "no availability"
+      ]
+    },
+    {
+      "id": "b_error_branch",
+      "category": "branches",
+      "description": "Error branch: slot taken / payment failure handled",
+      "whole_signals": [
+        "error",
+        "failure",
+        "slot taken",
+        "slottaken",
+        "payment failed",
+        "paymentfailed"
+      ],
+      "conventional_signals": [
+        "error",
+        "failure",
+        "slot taken",
+        "slottaken",
+        "payment failed",
+        "paymentfailed"
+      ]
+    },
+    {
+      "id": "b_offline_branch",
+      "category": "branches",
+      "description": "Offline behaviour declared (queue/reconcile or honest refusal)",
+      "whole_signals": [
+        "offline",
+        "queue",
+        "reconnect",
+        "no network"
+      ],
+      "conventional_signals": [
+        "offline",
+        "queue",
+        "reconnect",
+        "no network"
+      ]
+    },
+    {
+      "id": "b_never_dead_end",
+      "category": "branches",
+      "description": "Failure branches offer an alternative, never a dead end",
+      "whole_signals": [
+        "offer",
+        "retry",
+        "never a dead end",
+        "alternative",
+        "nearest"
+      ],
+      "conventional_signals": [
+        "offer",
+        "retry",
+        "never a dead end",
+        "alternative",
+        "nearest"
+      ]
+    },
+    {
+      "id": "i_no_overlap",
+      "category": "invariants",
+      "description": "No two confirmed bookings overlap for one practitioner",
+      "whole_signals": [
+        "overlap",
+        "double-book",
+        "double book",
+        "no two",
+        "unique"
+      ],
+      "conventional_signals": [
+        "overlap",
+        "double-book",
+        "double book",
+        "no two",
+        "unique"
+      ]
+    },
+    {
+      "id": "i_price_locked",
+      "category": "invariants",
+      "description": "Price locked at booking/confirmation",
+      "whole_signals": [
+        "locked",
+        "price is fixed",
+        "fixed price"
+      ],
+      "conventional_signals": [
+        "locked",
+        "price is fixed",
+        "fixed price"
+      ]
+    },
+    {
+      "id": "i_booking_lifecycle",
+      "category": "invariants",
+      "description": "Booking lifecycle incl. completed/cancelled states",
+      "whole_signals": [
+        "lifecycle",
+        "re:confirmed.*completed",
+        "re:requested.*cancelled"
+      ],
+      "conventional_signals": [
+        "lifecycle",
+        "re:confirmed.*completed",
+        "re:requested.*cancelled"
+      ]
+    },
+    {
+      "id": "i_privacy_scope",
+      "category": "invariants",
+      "description": "Customer sees only their own bookings/details",
+      "whole_signals": [
+        "privacy",
+        "visible to",
+        "only their own",
+        "only see",
+        "own bookings",
+        "own data"
+      ],
+      "conventional_signals": [
+        "privacy",
+        "visible to",
+        "only their own",
+        "only see",
+        "own bookings",
+        "own data"
+      ]
+    },
+    {
+      "id": "m_money_policy",
+      "category": "money_consent",
+      "description": "Money policy governs payments/refunds",
+      "whole_signals": [
+        "policy money",
+        "money policy",
+        "every payment",
+        "payments audited",
+        "payment policy"
+      ],
+      "conventional_signals": [
+        "policy money",
+        "money policy",
+        "every payment",
+        "payments audited",
+        "payment policy"
+      ]
+    },
+    {
+      "id": "m_idempotent_charge",
+      "category": "money_consent",
+      "description": "Retried payment never charges twice (idempotency)",
+      "whole_signals": [
+        "idempot"
+      ],
+      "conventional_signals": [
+        "idempot"
+      ]
+    },
+    {
+      "id": "m_refund_authority",
+      "category": "money_consent",
+      "description": "Refunds need owner authority",
+      "whole_signals": [
+        "re:refund[^.]{0,40}owner",
+        "re:owner[^.]{0,40}refund"
+      ],
+      "conventional_signals": [
+        "re:refund[^.]{0,40}owner",
+        "re:owner[^.]{0,40}refund"
+      ]
+    },
+    {
+      "id": "m_consent_agent",
+      "category": "money_consent",
+      "description": "Acting for a customer needs explicit limited revocable consent",
+      "whole_signals": [
+        "consent",
+        "revocable",
+        "revoke"
+      ],
+      "conventional_signals": [
+        "consent",
+        "revocable",
+        "revoke"
+      ]
+    },
+    {
+      "id": "d_palette_decision",
+      "category": "design",
+      "description": "Explicit palette/ground/ink/accent decision",
+      "whole_signals": [
+        "palette"
+      ],
+      "conventional_signals": [
+        "palette"
+      ]
+    },
+    {
+      "id": "d_type_voice_motion",
+      "category": "design",
+      "description": "Explicit type, voice and motion decisions",
+      "whole_signals": [
+        "re:voice",
+        "re:motion"
+      ],
+      "conventional_signals": [
+        "re:voice",
+        "re:motion"
+      ]
+    },
+    {
+      "id": "d_design_tokens",
+      "category": "design",
+      "description": "Concrete design tokens (hex colours / font)",
+      "whole_signals": [
+        "background",
+        "accent",
+        "re:#[0-9a-f]{6}",
+        "font"
+      ],
+      "conventional_signals": [
+        "background",
+        "accent",
+        "re:#[0-9a-f]{6}",
+        "font"
+      ]
+    },
+    {
+      "id": "o_actor_permissions",
+      "category": "operations",
+      "description": "Actors/roles with scoped permissions declared",
+      "whole_signals": [
+        "actor",
+        "permission",
+        "role"
+      ],
+      "conventional_signals": [
+        "actor",
+        "permission",
+        "role"
+      ]
+    },
+    {
+      "id": "o_open_unknown",
+      "category": "operations",
+      "description": "Undecided item surfaced as explicit question + safe default",
+      "whole_signals": [
+        "unknown",
+        "safe_default",
+        "safe default",
+        "open question",
+        "undecided"
+      ],
+      "conventional_signals": [
+        "unknown",
+        "safe_default",
+        "safe default",
+        "open question",
+        "undecided"
+      ]
+    },
+    {
+      "id": "o_agent_interface",
+      "category": "operations",
+      "description": "Programmatic/agent interface to the same operations",
+      "whole_signals": [
+        "agent_mcp",
+        "mcp",
+        "agent",
+        "api"
+      ],
+      "conventional_signals": [
+        "agent_mcp",
+        "mcp",
+        "agent",
+        "api"
+      ]
+    }
+  ]
+}

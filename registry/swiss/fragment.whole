@@ -1,0 +1,110 @@
+# Swiss pairing capability (Whole v0.7): verified algorithm declaration
+# plus the pairing/standing records it publishes. Executable proof is
+# whole.query.swiss_pairings; contract checking is
+# whole.query.verify_swiss_contract / run_algorithm.
+# Host must declare: actor Arbiter.
+
+entity Pairing {
+  fields: [pairing_reference: Text unique, round_reference: Text, white_player: Text, black_player: Text optional, board_number: Quantity, status: Status]
+  lifecycle: [proposed, published, played, cancelled]
+  invariant: "pairing_reference is unique for every pairing"
+  invariant: "board_number never goes below zero"
+  invariant: "composite: distinct [round_reference, board_number]"
+  privacy: "published pairings are public; proposed pairings visible to the Arbiter only"
+}
+
+entity SwissStanding {
+  fields: [standing_reference: Text unique, player_name: Text, wins: Quantity, draws: Quantity, losses: Quantity, points: Decimal, rating: Integer, byes: Quantity, status: Status]
+  lifecycle: [active, archived]
+  invariant: "standing_reference is unique for every standing"
+  invariant: "wins never goes below zero"
+  privacy: "standings are public once published; rating workings visible to the player and the Arbiter"
+  computed: "points = wins + draws * 0.5"
+}
+
+operation PublishSwissPairing {
+  actor: Arbiter
+  input: [pairing_reference: Text, round_reference: Text, white_player: Text, black_player: Text, board_number: Quantity]
+  requires: "pairings come from the SwissPairing algorithm contract: score groups, no avoidable rematch, bye rotation, every player paired or bye"
+  effect: "create Pairing with status published"
+  failure: "PairingContractViolated: keep pairings proposed and name the violated contract clause, never publish a rematch that was avoidable"
+  offline: "pair on the arbiter device from the last synced standings, publish only on reconnect"
+}
+
+operation RecordSwissStanding {
+  actor: Arbiter
+  input: [standing_reference: Text, player_name: Text, wins: Quantity, draws: Quantity, losses: Quantity, points: Decimal, rating: Integer, byes: Quantity]
+  requires: "results feeding the standing are confirmed before points move"
+  effect: "create SwissStanding with status active"
+  failure: "DuplicateStanding: open the existing standing instead of recording a second one"
+  offline: "record standings on the arbiter device, publish on reconnect so every player sees the same list"
+}
+
+logic SwissPairing {
+  input: [players, previous_opponents, byes]
+  output: [pairings, bye]
+  rule: "pair within score groups, avoid repeat opponents where a rematch-free pairing exists, balance colours, give the bye to the lowest-ranked eligible player in the lowest score group who has had fewest byes, deterministic for identical inputs"
+  algorithm: swiss
+  complexity: "O(n^2)"
+  contract: [deterministic, no_rematch, score_groups, bye_rotation, every_player_paired_or_bye, colour_balance]
+}
+
+entity BracketMatch {
+  fields: [match_reference: Text unique, bracket_reference: Text, round_number: Quantity, slot_a: Text, slot_b: Text optional, winner: Text optional, status: Status]
+  lifecycle: [pending, ready, complete, bye, void]
+  invariant: "match_reference is unique for every bracket match"
+  invariant: "composite: distinct [bracket_reference, match_reference]"
+  invariant: "round_number never goes below zero"
+  privacy: "published brackets are public; proposed brackets visible to the Arbiter only"
+}
+
+entity PrizeShare {
+  fields: [share_reference: Text unique, player_name: Text, place: Quantity, amount: Money, status: Status]
+  lifecycle: [calculated, approved, settled, cancelled]
+  invariant: "share_reference is unique for every prize share"
+  invariant: "amount never goes below zero"
+  invariant: "place never goes below zero"
+  privacy: "shares are public once approved; workings visible to the player and the Arbiter"
+}
+
+operation RecordBracketMatch {
+  actor: Arbiter
+  input: [bracket_reference: Text, match_reference: Text, round_number: Quantity, slot_a: Text, slot_b: Text]
+  requires: "slots come from the BracketTopology declaration: seeded order, byes to the top seeds, winner feeds the next slot"
+  effect: "create BracketMatch with status ready"
+  failure: "DuplicateBracketMatch: open the existing match record instead of recording a second one"
+  offline: "record bracket slots on the arbiter device, publish on reconnect"
+}
+
+operation RecordPrizeShare {
+  actor: Arbiter
+  input: [share_reference: Text, player_name: Text, place: Quantity, amount: Money]
+  requires: "shares come from the PrizeSplit declaration and total the pool exactly before any share is approved"
+  effect: "create PrizeShare with status calculated"
+  failure: "PrizeTotalMismatch: keep shares calculated and name the difference, never approve a split that does not total the pool"
+  offline: "calculate shares on the arbiter device, publish on reconnect so every player sees the same split"
+}
+
+logic BracketTopology {
+  input: [entrants, seeds, results]
+  output: [bracket, champion]
+  rule: "bracket: single_elimination seeded; standard seeding order, byes to the top seeds, winner of each match feeds the next slot, champion is the final winner; double_elimination and round_robin legs=1 are the other declared topologies"
+  complexity: "O(n)"
+  contract: [deterministic, terminates, pure]
+}
+
+logic TournamentTiebreaks {
+  input: [results, tiebreak_sequence]
+  output: [standings_order]
+  rule: "order by points, then the declared tiebreak sequence (buchholz, buchholz_cut_1, sonneborn_berger, direct_encounter, wins), declared before the first round; players still equal share a rank"
+  complexity: "O(n^2)"
+  contract: [deterministic, terminates, pure]
+}
+
+logic PrizeSplit {
+  input: [prize_pool, standings, prize_percentages]
+  output: [prize_shares]
+  rule: "ties share the combined places equally; integer minor units; largest remainder; shares total the pool exactly"
+  complexity: "O(n log n)"
+  contract: [deterministic, terminates, pure]
+}

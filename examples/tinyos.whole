@@ -1,0 +1,302 @@
+# TinyOS — a tiny operating-system-shaped product in one Whole graph.
+#
+# This is the systems-edition proof graph (see docs/SYSTEMS.md). It uses
+# only existing constructs: `targets: [systems, wasm]` on the product,
+# `logic` nodes carrying `system_role:` (service / daemon / driver /
+# kernel_module / ffi), `policy` for the capability rules, and ordinary
+# actor / entity / operation / journey / design / surface nodes. No new
+# parser kinds were added, so the existing checker and simulator treat
+# this exactly like any other product — and it checks with 0 errors.
+#
+# Honest scope: this graph describes and ejects skeletons for a tiny OS.
+# It is not a bootable kernel. See docs/SYSTEMS.md for what is real,
+# what is skeleton, and what a bootable kernel would actually take.
+
+product TinyOS {
+  outcome: "A tiny operating system shape: tasks are scheduled, files are stored, permissions are granted and revoked, and one serial device is driven, all under declared capabilities."
+  non_goals: [bootable_kernel_claim, hardware_support_matrix, graphical_desktop, network_stack]
+  targets: [systems, wasm]
+}
+
+actor Operator
+actor Administrator extends Operator
+actor Kernel
+actor Process
+
+entity Task {
+  fields: [name: Text, priority: Integer, memory_pages: Quantity, status: Status]
+  lifecycle: [created, runnable, running, blocked, exited]
+  invariant: "a running task holds exactly one processor slot"
+  invariant: "memory_pages never goes below zero"
+  privacy: "visible to the operator and the kernel; a process sees only its own task"
+}
+
+entity FileEntry {
+  fields: [path: Text, size_bytes: Quantity, owner: Text, status: Status]
+  lifecycle: [created, open, closed, deleted]
+  invariant: "size_bytes never goes below zero"
+  privacy: "visible to its owner process and the administrator"
+}
+
+entity PermissionGrant {
+  fields: [subject: Text, capability: Text, resource: Text, status: Status]
+  lifecycle: [requested, granted, revoked, expired]
+  invariant: "a revoked grant authorises nothing"
+  privacy: "visible to the administrator and the subject process"
+}
+
+entity DeviceNode {
+  fields: [name: Text, driver: Text, status: Status]
+  lifecycle: [discovered, bound, active, failed]
+  invariant: "an active device is bound to exactly one driver"
+  privacy: "visible to the operator and the kernel"
+}
+
+operation SpawnTask {
+  actor: Operator
+  input: [name: Text, priority: Integer, memory_pages: Quantity]
+  effect: "create Task with status runnable"
+  failure: "OutOfMemory: refuse the spawn, show free pages, never overcommit"
+  offline: "local console only; no network is required or used"
+  capabilities: [scheduling, memory, process]
+  component: SchedulerService
+}
+
+operation ScheduleNext {
+  actor: Kernel
+  input: [processor: Integer]
+  effect: "move Task to running"
+  failure: "NoRunnableTask: run the idle task and record the empty run queue"
+  offline: "scheduling is local by definition"
+  capabilities: [scheduling, time]
+  component: SchedulerService
+}
+
+operation TerminateTask {
+  actor: Operator
+  input: [name: Text]
+  effect: "move Task to exited"
+  failure: "UnknownTask: list runnable tasks, never guess a target"
+  offline: "local console only; termination is recorded in the log"
+  capabilities: [scheduling, process]
+  component: SchedulerService
+}
+
+operation WriteFile {
+  actor: Process
+  input: [path: Text, size_bytes: Quantity, owner: Text]
+  effect: "create FileEntry with status open"
+  failure: "DiskFull: refuse the write, keep the old file intact, report free space"
+  offline: "the filesystem is local; writes never wait on a network"
+  capabilities: [filesystem]
+  component: FilesystemService
+}
+
+operation CloseFile {
+  actor: Process
+  input: [path: Text]
+  effect: "move FileEntry to closed"
+  failure: "NotOpen: report the current state, never silently succeed"
+  offline: "the filesystem is local; close always completes locally"
+  capabilities: [filesystem]
+  component: FilesystemService
+}
+
+operation GrantPermission {
+  actor: Administrator
+  input: [subject: Text, capability: Text, resource: Text]
+  effect: "create PermissionGrant with status granted"
+  failure: "UnknownCapability: refuse and list the declared capabilities"
+  offline: "grants are local records; no network is required"
+  capabilities: [ipc, process]
+  component: PermissionService
+}
+
+operation RevokePermission {
+  actor: Administrator
+  input: [subject: Text]
+  effect: "move PermissionGrant to revoked"
+  failure: "NoSuchGrant: list active grants for the subject, never guess"
+  offline: "revocation is local and takes effect immediately"
+  capabilities: [ipc, process]
+  component: PermissionService
+}
+
+operation BindDevice {
+  actor: Administrator
+  input: [name: Text, driver: Text]
+  effect: "create DeviceNode with status bound"
+  failure: "DriverRefused: leave the device discovered and record the refusal reason"
+  offline: "device binding is local; no network is required"
+  capabilities: [device, io]
+  component: SerialDriver
+}
+
+operation ActivateDevice {
+  actor: Kernel
+  input: [name: Text]
+  effect: "move DeviceNode to active"
+  failure: "DeviceFailed: mark the device failed and keep the rest of the system running"
+  offline: "device activation is local; no network is required"
+  capabilities: [device, io]
+  component: SerialDriver
+}
+
+operation RotateLog {
+  actor: Kernel
+  input: [path: Text]
+  effect: "move FileEntry to closed"
+  failure: "LogMissing: start a fresh log and record the gap, never invent history"
+  offline: "the log is local; rotation never waits on a network"
+  capabilities: [filesystem, time]
+  component: LogDaemon
+}
+
+journey BootAndRun {
+  steps: [power_on, SpawnTask, GrantPermission, WriteFile, ScheduleNext, ready_prompt]
+  empty: "no tasks yet: show the idle prompt and how to spawn the first task"
+  error: "a component failed to start: name it, keep the console alive, offer restart"
+  offline: "no network exists in this system; the local console is the whole surface"
+}
+
+design ConsoleDesign {
+  palette: "paper cream ground, ink text, one green accent; bright and calm, never dark or moody"
+  type: "one monospace face for the console, one readable sans for labels; five sizes maximum"
+  voice: "plain and exact; every message names the component and what happens next"
+  motion: "instant and physical; state changes land immediately, nothing floats"
+  background: "#FAF7EF"
+  ink: "#1A1D16"
+  accent: "#2E7D4F"
+  font: "ui-monospace, monospace"
+  skin: technical
+  components: [table, toast, menu, tabs, input, scrollbar, focus, states]
+  native_override: true
+}
+
+surface OperatorConsole {
+  journeys: [BootAndRun]
+  design: ConsoleDesign
+  actors: [Operator, Administrator, Kernel, Process]
+}
+
+policy CapabilityPolicy {
+  rule: "a component may use only the capabilities it declares, inside its declared bounds; anything else is refused and logged"
+}
+
+policy Access {
+  rule: "a process sees only its own tasks and files unless Administrator"
+}
+
+budget ResidentMemory {
+  metric: "resident memory for all declared components"
+  limit: "256MiB"
+}
+
+workflow BootSequence {
+  trigger: boot
+  steps: [SpawnTask, GrantPermission]
+  failure: "a boot step failed: keep the console alive and name the failed step"
+  retry: "retry the failed step once, then stop and report"
+  compensation: "revoke any grant made during the failed boot"
+}
+
+# ---- systems components (logic nodes with system_role) ----------------
+
+logic SchedulerService {
+  input: [name: Text, priority: Integer, memory_pages: Quantity]
+  output: [next_task: Text]
+  bounds: ["memory:256MiB", "scheduling:64_tasks"]
+  capabilities: [scheduling, memory, process, time]
+  depends_on: [TimerKernelModule]
+  entry: "owns the run queue; picks the highest priority runnable task"
+  operations: [SpawnTask, ScheduleNext, TerminateTask]
+  privilege: user
+  system_role: service
+}
+
+logic FilesystemService {
+  input: [path: Text, size_bytes: Quantity]
+  output: [stored_path: Text]
+  bounds: ["filesystem:/tinyos/data", "memory:64MiB"]
+  capabilities: [filesystem, memory]
+  entry: "owns the file table; every write is checked against the path bound"
+  operations: [WriteFile, CloseFile]
+  privilege: user
+  system_role: service
+}
+
+logic PermissionService {
+  input: [subject: Text, capability: Text, resource: Text]
+  output: [grant_state: Text]
+  bounds: [ipc: permission_channel]
+  capabilities: [ipc, process]
+  entry: "owns permission grants; revocation takes effect immediately"
+  operations: [GrantPermission, RevokePermission]
+  privilege: user
+  system_role: service
+}
+
+logic LogDaemon {
+  input: [message: Text]
+  output: [logged: Boolean]
+  bounds: ["filesystem:/tinyos/log"]
+  capabilities: [filesystem, time]
+  entry: "appends component log lines and rotates the log file when it fills"
+  operations: [RotateLog]
+  privilege: user
+  restart_policy: on_failure
+  system_role: daemon
+}
+
+logic SerialDriver {
+  input: [port: Integer, byte_value: Integer]
+  output: [written: Integer]
+  bounds: ["io:0x3F8-0x3FF", device: serial0]
+  capabilities: [device, io]
+  entry: "drives one serial device inside its declared port bound"
+  operations: [BindDevice, ActivateDevice]
+  privilege: kernel
+  safety_contract: "touches only the declared port range; every register access is bounded and timed out, never a spin without a limit"
+  system_role: driver
+}
+
+logic TimerKernelModule {
+  input: [tick_ms: Integer]
+  output: [ticks: Integer]
+  bounds: [device: timer0, "scheduling:1ms_tick"]
+  capabilities: [scheduling, time, device]
+  entry: "the timer tick that drives preemption"
+  operations: [ScheduleNext]
+  privilege: kernel
+  safety_contract: "interrupt handler is bounded, allocates nothing, and only advances the tick counter and wakes the scheduler"
+  system_role: kernel_module
+}
+
+logic ClockFfi {
+  input: [clock_id: Integer]
+  output: [now_ns: Integer]
+  capabilities: [time]
+  entry: "foreign monotonic clock read"
+  library: libtinyos_clock
+  nullability: non_null
+  ownership: borrowed
+  safety_contract: "foreign function is pure, thread-safe, and returns nanoseconds since boot or a negative error code"
+  symbol: whole_clock_now
+  system_role: ffi
+  unsafe_boundary: "calls foreign code; the caller must pass a valid clock_id and treat a negative return as an error, never as a time"
+}
+
+logic SerialFfi {
+  input: [port: Integer, byte_value: Integer]
+  output: [written: Integer]
+  bounds: ["io:0x3F8-0x3FF", device: serial0]
+  capabilities: [io, device]
+  entry: "foreign single-byte serial write"
+  library: libtinyos_serial
+  nullability: non_null
+  ownership: transferred
+  safety_contract: "foreign function writes one byte or returns a negative error code; it never blocks longer than the declared timeout"
+  symbol: whole_serial_write
+  system_role: ffi
+  unsafe_boundary: "calls foreign code that touches hardware; the port must be inside the declared bound before the call, checked by the driver"
+}

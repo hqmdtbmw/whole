@@ -1,0 +1,160 @@
+# AjoCircle — rotating savings circle (ajo/esusu) with enforced money rules.
+# Rebuilt from benchmark/authoring-round2/savings-circle, where rotation
+# and ledger balance were prose. Here the rotation order and the
+# double-entry balance are money: rules (AGENTS.md section 20) enforced
+# by the simulator, the runtime and the generated web app: an
+# out-of-turn or repeat payout and an unbalanced ledger entry are
+# refused before anything is written, and a contribution must equal
+# the circle's stored fixed amount to the minor unit (equals rule).
+# Amounts are exact minor units.
+
+product AjoCircle {
+  outcome: "Members contribute a fixed amount each cycle and take turns receiving the pooled payout in declared rotation order, with every movement in a balanced ledger."
+  non_goals: [lending_outside_circle, investment_returns, public_signup]
+  targets: [web, server, agent_mcp]
+}
+
+actor Member
+actor Treasurer extends Member
+
+entity Circle {
+  fields: [name: Text unique, contribution_minor: Money, status: Status]
+  lifecycle: [forming, active, completed, dissolved]
+  invariant: "name is unique for every circle"
+  invariant: "contribution_minor never goes below zero"
+  privacy: "visible to members of the circle and the Treasurer only"
+}
+
+entity Membership {
+  fields: [circle: Circle, member: Text, payout_position: Integer, status: Status]
+  lifecycle: [invited, active, suspended, exited]
+  invariant: "payout_position never goes below zero"
+  privacy: "visible to members of the same circle; contact details are never shown to other circles"
+}
+
+entity Contribution {
+  fields: [reference: Text unique, circle: Circle, member: Text, amount_minor: Money, cycle: Text, status: Status]
+  lifecycle: [recorded, confirmed, late, void]
+  invariant: "reference is unique for every contribution"
+  invariant: "amount_minor never goes below zero"
+  privacy: "visible to the contributing member and the Treasurer; circle totals are visible to all members"
+}
+
+entity Payout {
+  fields: [reference: Text unique, circle: Circle, member: Text, cycle: Text, amount_minor: Money, status: Status]
+  lifecycle: [pending, released, void]
+  invariant: "reference is unique for every payout"
+  invariant: "amount_minor never goes below zero"
+  privacy: "visible to members of the circle; the next recipient is announced before release"
+}
+
+entity LedgerEntry {
+  fields: [reference: Text unique, debit_account: Text, credit_account: Text, debit_minor: Money, credit_minor: Money, status: Status]
+  lifecycle: [posted, reversed, void]
+  invariant: "reference is unique for every ledger entry"
+  privacy: "visible to the Treasurer and, for their own accounts, each member; entries are never edited, only reversed"
+}
+
+operation CreateCircle {
+  actor: Treasurer
+  input: [name: Text, contribution_minor: Money]
+  effect: "create Circle with status forming"
+  failure: "DuplicateCircle: a circle with that name exists, open it instead of creating a second one"
+  offline: "draft the circle on device and publish it on reconnect, name conflicts resolved by the Treasurer"
+}
+
+operation ActivateCircle {
+  actor: Treasurer
+  input: [circle: Circle]
+  effect: "move Circle to active"
+  failure: "CircleNotReady: show which memberships or positions are missing before activation"
+  offline: "queue activation and confirm on reconnect; contributions are not accepted until active"
+}
+
+operation JoinCircle {
+  actor: Treasurer
+  input: [circle: Circle, member: Text, payout_position: Integer]
+  effect: "create Membership with status active"
+  failure: "PositionTaken: that payout position is held, offer the next free position in the rotation"
+  offline: "record the joining member on device with their position and reconcile on reconnect"
+}
+
+operation RecordContribution {
+  actor: Treasurer
+  input: [reference: Text, circle: Circle, member: Text, amount_minor: Money, cycle: Text]
+  effect: "create Contribution with status recorded"
+  failure: "DuplicateContribution: that reference is already recorded, show the original entry instead of recording twice"
+  offline: "record cash on device with its reference and sync on reconnect; the reference makes the sync idempotent"
+  money: "equals amount=amount_minor entity=Circle ref=circle field=contribution_minor"
+}
+
+operation ConfirmContribution {
+  actor: Treasurer
+  input: [contribution: Contribution]
+  effect: "move Contribution to confirmed"
+  failure: "ContributionNotFound: show recorded contributions for the cycle and pick the right one"
+  offline: "queue confirmation and apply on reconnect in reference order"
+}
+
+operation PostLedgerEntry {
+  actor: Treasurer
+  input: [reference: Text, debit_account: Text, credit_account: Text, debit_minor: Money, credit_minor: Money]
+  effect: "create LedgerEntry with status posted"
+  failure: "UnbalancedEntry: debit and credit must match to the minor unit, correct the entry and post again"
+  offline: "queue the balanced entry on device; unbalanced entries are refused on device too, never queued"
+  money: "ledger debit_account=debit_account credit_account=credit_account debit_amount=debit_minor credit_amount=credit_minor"
+}
+
+operation ReleasePayout {
+  actor: Treasurer
+  input: [reference: Text, circle: Circle, member: Text, cycle: Text, amount_minor: Money]
+  effect: "create Payout with status released"
+  failure: "OutOfTurnPayout: name the next recipient in the rotation and pay them, or start a new cycle"
+  offline: "never release a payout offline; queue the intent and release on reconnect after the rotation check"
+  money: "rotation recipient=member cycle=cycle paid_entity=Payout members_entity=Membership member_field=member position_field=payout_position scope=circle"
+}
+
+journey CircleCycle {
+  steps: [view_circle, RecordContribution, ConfirmContribution, PostLedgerEntry, ReleasePayout, receipt]
+  empty: "no contributions this cycle yet: show the fixed amount, who has paid and who is next in rotation"
+  error: "payout refused out of turn: name the next recipient and the cycle, never pay twice in one cycle"
+  offline: "show the last synced ledger and rotation order honestly, queue contributions, never release offline"
+}
+
+design CircleDesign {
+  palette: "warm paper ground, deep ink text, one marigold accent; bright cooperative daylight, ruled ledger lines"
+  type: "strong grotesque headings, plain sans body, tabular amounts; five sizes maximum"
+  voice: "direct and exact; amount, cycle and next recipient first, no hype"
+  motion: "confirmation stamps in once with weight; nothing floats or glows"
+  background: "#FAF3E3"
+  ink: "#1C1A12"
+  accent: "#8A5A00"
+  font: "Georgia, 'Times New Roman', serif"
+  skin: warm
+}
+
+surface TreasurerApp {
+  journeys: [CircleCycle]
+  design: CircleDesign
+  actors: [Treasurer]
+}
+
+policy Money {
+  rule: "every contribution, payout and ledger entry audited with reference and actor; ledger entries balance to the minor unit; payouts follow the declared rotation order, one per member per cycle; amounts are minor units of the circle currency"
+}
+
+policy Access {
+  rule: "members see their own circle, contributions and rotation position; only the Treasurer records, confirms and releases"
+}
+
+consent TreasurerMandate {
+  actor: Member
+  operations: [RecordContribution, PostLedgerEntry, ReleasePayout]
+  limits: "fixed contribution per cycle and the pooled payout in rotation order only, in minor units, revocable by leaving the circle at cycle end"
+}
+
+unknown PaymentProvider {
+  blocks: [RecordContribution]
+  question: "Cash recorded by the Treasurer only, or a payment provider for contributions?"
+  safe_default: "cash recorded by treasurer"
+}

@@ -1,0 +1,120 @@
+# ClinicDesk — patient registration and appointments for a small clinic.
+# Exercises generic lowering on a non-commerce shape: no money movement,
+# consent and workflow nodes, overlap invariant on appointments.
+
+product ClinicDesk {
+  outcome: "Reception registers patients and books appointments; doctors see their day at a glance, online or offline."
+  non_goals: [telemedicine, pharmacy, insurance_claims]
+  targets: [web, windows, server, agent_mcp]
+}
+
+actor Receptionist
+actor Doctor
+actor Patient
+
+entity Patient {
+  fields: [name: Text, phone: Phone unique, condition: Text, status: Status]
+  lifecycle: [registered, in_care, discharged, archived]
+  invariant: "no duplicate registrations for one phone number"
+  privacy: "visible to Receptionist and the treating Doctor only"
+}
+
+entity Appointment {
+  fields: [patient: Patient, doctor: Text, day: Date, slot: TimeRange, status: Status]
+  lifecycle: [requested, confirmed, completed, cancelled, no_show]
+  invariant: "no two confirmed appointments overlap for one doctor"
+  privacy: "visible to the patient, the assigned doctor, and Receptionist"
+}
+
+operation RegisterPatient {
+  actor: Receptionist
+  input: [name: Text, phone: Phone, condition: Text]
+  effect: "create Patient with status registered"
+  failure: "AlreadyRegistered: open the existing record instead of a second one"
+  offline: "register now, reconcile on reconnect, earliest record wins"
+}
+
+operation BookAppointment {
+  actor: Receptionist
+  input: [patient: Patient, doctor: Text, day: Date, slot: TimeRange]
+  requires: "doctor is free at that time"
+  effect: "create Appointment with status confirmed"
+  failure: "SlotTaken: offer the nearest free times, never double-book a doctor"
+  offline: "book now, reconcile on reconnect, earliest confirmation wins"
+}
+
+operation CancelAppointment {
+  actor: Receptionist
+  input: [appointment]
+  effect: "move Appointment to cancelled and free the slot"
+  failure: "AlreadyCompleted: explain and offer to book a follow-up"
+  offline: "queue the cancellation, apply on reconnect"
+}
+
+operation CompleteVisit {
+  actor: Doctor
+  input: [appointment]
+  effect: "move Appointment to completed"
+  failure: "NotYetSeen: the patient has not been seen, keep the slot open"
+  offline: "complete now, sync the record on reconnect"
+}
+
+journey BookVisit {
+  steps: [RegisterPatient, choose_doctor, choose_time, BookAppointment, confirmation]
+  empty: "no free times today: offer tomorrow first, never a dead end"
+  error: "slot just taken: show nearest free times and keep the patient details"
+  offline: "book now, confirm on reconnect, status shown honestly"
+}
+
+design ClinicDesign {
+  palette: "clean white ground, deep teal ink, one calm blue accent; bright and clinical, never cold"
+  type: "one clear grotesque for headlines, one readable sans for body; five sizes maximum"
+  voice: "calm and exact; every label says what happens next"
+  motion: "gentle and quick; confirmation settles, nothing bounces or glows"
+  background: "#F4F8F7"
+  ink: "#0E2A2E"
+  accent: "#1B8FA6"
+  font: "Inter, system-ui, sans-serif"
+  skin: soft
+  components: [tabs, tooltip]
+  native_override: true
+  component_budget: 45000
+  dark: auto
+  density: comfortable
+  rtl: auto
+}
+
+surface FrontDesk {
+  journeys: [BookVisit]
+  design: ClinicDesign
+}
+
+policy Access {
+  rule: "patient records visible only to Receptionist and the treating Doctor"
+}
+
+consent ShareRecords {
+  actor: Patient
+  operations: [BookAppointment]
+  limits: "share appointment time with the assigned doctor only, never the full record, revocable anytime"
+  revocable: "patient can revoke at the desk, revocation is audited"
+}
+
+workflow DailyTriage {
+  cadence: "every morning before doors open"
+  steps: [review_todays_appointments, flag_urgent_cases, doctor_confirms_order]
+  failure: "urgent cases are escalated to the Doctor on duty, never dropped"
+  retry: "re-review the list once after the first appointments"
+  compensation: "reordered appointments are re-notified to patients at the desk"
+}
+
+budget FrontDeskBudget {
+  metric: "cold start on the front-desk machine"
+  limit: "1500ms"
+}
+
+unknown ReminderChannel {
+  blocks: [BookAppointment]
+  question: "SMS reminders, WhatsApp, or a printed slip at launch?"
+  safe_default: printed_slip
+}

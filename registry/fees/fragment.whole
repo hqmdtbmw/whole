@@ -1,0 +1,118 @@
+# Fees capability, extracted from examples/school-fees.whole
+# (SchoolFees): term invoices paid in instalments under a consent
+# mandate the parent controls. Depends on the payments module: the
+# Payment entity, Pay operation and Money policy come from there,
+# so this fragment deliberately provides none of them.
+# Host must declare: actor Parent, actor Bursar, actor Customer
+# (Customer is the payer actor the payments dependency requires).
+
+entity Student {
+  fields: [admission_no: Text unique, name: Text, class_name: Text, guardian_phone: Phone, guardian_email: Email, status: Status]
+  lifecycle: [applicant, enrolled, suspended, graduated, withdrawn]
+  invariant: "admission_no is unique for every student record"
+  invariant: "a student is enrolled only with a reachable guardian contact"
+  privacy: "visible to the linked Parent, and the Bursar; never to other parents"
+}
+
+entity Invoice {
+  fields: [reference: Text unique, student: Student, term: Text, total: Money, paid_total: Money, balance: Money, due_date: Date, instalments: Quantity, status: Status]
+  lifecycle: [draft, issued, overdue, part_paid, paid, void]
+  invariant: "reference is unique for every invoice"
+  invariant: "paid_total never goes below zero and never exceeds total"
+  invariant: "balance never goes below zero"
+  privacy: "visible to the linked Parent, and the Bursar only"
+}
+
+entity Mandate {
+  fields: [reference: Text unique, invoice: Invoice, guardian_phone: Phone, per_charge_limit: Money, total_limit: Money, expires_on: Date, status: Status]
+  lifecycle: [active, paused, revoked, expired]
+  invariant: "reference is unique for every mandate"
+  invariant: "per_charge_limit never goes below zero"
+  invariant: "total_limit never goes below zero"
+  privacy: "visible to the granting Parent, and the Bursar; limits are never shown to other parents"
+}
+
+operation EnrolStudent {
+  actor: Bursar
+  input: [admission_no: Text, name: Text, class_name: Text, guardian_phone: Phone, guardian_email: Email]
+  effect: "create Student with status enrolled"
+  failure: "DuplicateAdmission: open the existing student record instead of a second one"
+  offline: "enrol now on the bursar device, reconcile on reconnect, earliest record wins"
+}
+
+operation IssueInvoice {
+  actor: Bursar
+  input: [reference: Text, student: Student, term: Text, total: Money, paid_total: Money, balance: Money, due_date: Date, instalments: Quantity]
+  requires: "student is enrolled and opening paid_total and balance agree with total"
+  effect: "create Invoice with status issued"
+  failure: "DuplicateReference: an invoice with that reference exists, open it instead of issuing a second one"
+  offline: "draft the invoice offline, issue and notify the parent only on reconnect"
+}
+
+operation GrantMandate {
+  actor: Parent
+  input: [reference: Text, invoice: Invoice, guardian_phone: Phone, per_charge_limit: Money, total_limit: Money, expires_on: Date]
+  requires: "parent confirms the per-charge cap, total cap, named invoice and expiry in plain language"
+  effect: "create Mandate with status active"
+  failure: "MandateRefused: keep manual payment open, never schedule a charge without explicit consent"
+  offline: "record the intent on device, activate the mandate only after reconnect and re-confirmation"
+}
+
+operation PayInstalment {
+  actor: Parent
+  input: [payment_reference: Text, invoice: Invoice, amount: Money, method: Text, paid_on: Date]
+  requires: "an active mandate covers this invoice and amount, or the parent confirms this single payment"
+  effect: "create Payment with status paid; increment Invoice.paid_total by amount"
+  failure: "PaymentFailed: invoice balance is unchanged, offer retry, bank transfer, or cash at the bursar office"
+  offline: "never charge offline; queue the intent and charge only on reconnect under the mandate"
+}
+
+operation SendFeeReminder {
+  actor: Bursar
+  input: [invoice: Invoice]
+  requires: "invoice is issued, overdue or part_paid with a balance still owed"
+  effect: "record a reminder against the invoice for the linked parent"
+  failure: "ReminderUndelivered: flag the guardian contact for the bursar, never message the student"
+  offline: "queue reminders on the bursar device and send on reconnect, oldest due date first"
+}
+
+operation RevokeMandate {
+  actor: Parent
+  input: [mandate: Mandate]
+  effect: "move Mandate to revoked"
+  failure: "AlreadyRevoked: confirm no future charge is scheduled and offer manual payment"
+  offline: "revoke on device immediately, block queued charges, and confirm revocation on reconnect"
+}
+
+policy Reminders {
+  rule: "reminders go to the linked parent only, at most weekly while a balance remains, and stop the moment the invoice is paid or void; fee status is never announced to students or other parents"
+}
+
+consent InstalmentMandate {
+  actor: Parent
+  operations: [GrantMandate, PayInstalment, RevokeMandate]
+  limits: "named invoice only, per-charge and total caps set by the parent in minor units, expires at term end, revocable anytime with immediate effect on queued charges"
+  revocable: "Parent can revoke in the app or at the bursar office, revocation is audited and confirmed to the parent"
+}
+
+workflow FeeReminders {
+  trigger: "7 days before due_date, on due_date, then weekly while a balance remains"
+  steps: [find_unpaid_invoices, SendFeeReminder, record_delivery]
+  failure: "undelivered reminders are flagged to the Bursar, the invoice and balance are never changed by a reminder"
+  retry: "retry an undelivered reminder once the next day, then flag the guardian contact for the bursar"
+  compensation: "stop all further reminders immediately when the invoice is paid or void and confirm the stop to the parent"
+}
+
+workflow InstalmentSchedule {
+  trigger: "a mandate is granted for an issued invoice"
+  steps: [schedule_instalment_dates, PayInstalment, send_receipt]
+  failure: "pause the schedule, notify parent and bursar, and offer manual payment; never charge beyond the mandate"
+  retry: "retry a failed charge once after 3 days only inside the mandate caps, then pause and ask the parent"
+  compensation: "refund any duplicate charge in full to the original method and keep the schedule paused until the parent re-authorises"
+}
+
+logic InstalmentPlan {
+  input: [total, instalments, due_date]
+  output: [schedule]
+  rule: "split total into equal instalments with the remainder on the first instalment, last instalment on or before due_date"
+}

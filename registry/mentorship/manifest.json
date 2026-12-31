@@ -1,0 +1,85 @@
+{
+  "author": "Whole contributors",
+  "contracts": {
+    "provides": {
+      "consents": [
+        "EvidencePhotoConsent",
+        "PlacementSharingConsent"
+      ],
+      "entities": [
+        "MentorPairing",
+        "Placement",
+        "PracticalAssessment"
+      ],
+      "logics": [
+        "PlacementMatchingRule"
+      ],
+      "operations": [
+        "AcceptPlacement",
+        "AppealAssessment",
+        "CompletePlacement",
+        "EndMentorship",
+        "LogPlacementHours",
+        "OfferPlacement",
+        "PairMentor",
+        "PassAssessment",
+        "RecordMentorSession",
+        "RequireRetry",
+        "ResolveAppeal",
+        "ScheduleAssessment",
+        "StartPlacement"
+      ],
+      "policies": [
+        "AssessmentIntegrity",
+        "PlacementConduct"
+      ],
+      "workflows": [
+        "AssessmentAppeal",
+        "PlacementMatching"
+      ]
+    },
+    "requires": {
+      "actors": [
+        "Admin",
+        "Instructor",
+        "Mentor",
+        "Trainee"
+      ]
+    }
+  },
+  "dependencies": [],
+  "description": "Mentorship and practical assessment extracted from examples/crownry.whole: MentorPairing with counted sessions, PracticalAssessment with typed verdict enum, evidence-photo consent, score-setting pass/retry and second-assessor appeals, and Placement offers with logged hours and computed hours percent; AssessmentIntegrity and PlacementConduct policies, placement-sharing consent, appeal and matching workflows, PlacementMatchingRule logic.",
+  "evidence": {
+    "checker": {
+      "codes": [],
+      "errors": 0,
+      "warnings": 0
+    },
+    "host": "registry-host/1",
+    "simulator": {
+      "passed": 52,
+      "total": 52
+    }
+  },
+  "files": [
+    {
+      "bytes": 1546,
+      "path": "README.md",
+      "sha256": "234b6123473957505c932b66a1e70ad94758abbe8f95ae5d176b37c5c19bb1a9"
+    },
+    {
+      "bytes": 12289,
+      "path": "fragment.whole",
+      "sha256": "e05bf0aedf6740b96b39c45d5b998ee77d4543bf221c7e825dbc6933614844a8"
+    }
+  ],
+  "license": "Apache-2.0",
+  "name": "mentorship",
+  "provenance": {
+    "algorithm": "sha256",
+    "content_hash": "1cdfe451f20753039d68d37eeff114f15685b54db4d9b835aa2790b519d98c92",
+    "covers": "fragment.whole bytes + NUL + canonical JSON of manifest without provenance"
+  },
+  "schema": "whole-capability/1",
+  "version": "1.0.0"
+}

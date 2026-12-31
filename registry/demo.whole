@@ -1,0 +1,45 @@
+# Registry demo product: booking + payments capabilities composed.
+# Expand with whole.registry.expand_use(source, "registry"), then
+# check/simulate/build as usual. Lives here, not in examples/, so the
+# benchmark (which auto-discovers examples/*.whole) does not pick up
+# an unexpanded file.
+
+product TrimBook {
+  outcome: "Customers book and pay for haircuts; the owner runs the shop from one place, online or offline."
+  non_goals: [marketplace, multi_branch]
+  targets: [web, agent_mcp]
+}
+
+actor Customer
+actor Barber
+actor Owner extends Barber
+
+use booking
+use payments@1.0.0
+
+journey BookAndPay {
+  steps: [choose_barber, choose_service, choose_slot, BookHaircut, Pay, confirmation]
+  empty: "no slots today: offer tomorrow first, never a dead end"
+  error: "payment failed: booking kept, retry or pay cash at the shop"
+  offline: "book now, pay on reconnect, status shown honestly"
+}
+
+design TrimDesign {
+  palette: "warm cream ground, ink text, one yellow accent; bright daylight, never dark or moody"
+  type: "one strong grotesque for headlines, one readable sans for body; five sizes maximum"
+  voice: "direct, warm, no hype; every label says what happens next"
+  motion: "fast and physical; confirmation lands with weight, nothing floats or glows"
+  background: "#EEE2B2"
+  ink: "#111212"
+  accent: "#8A6100"
+  font: "Inter, system-ui, sans-serif"
+}
+
+surface CustomerApp {
+  journeys: [BookAndPay]
+  design: TrimDesign
+}
+
+policy Access {
+  rule: "actors see only their own data unless Owner"
+}

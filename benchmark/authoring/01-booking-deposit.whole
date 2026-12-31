@@ -1,0 +1,286 @@
+# SlotBook — appointment booking with deposits for one small studio.
+
+product SlotBook {
+  outcome: "A customer books a service with a chosen practitioner at a chosen time, pays a deposit to confirm at the price agreed at booking, and can cancel in good time, while the owner runs the day from one place."
+  non_goals: [marketplace, multi_branch, marketing_site, native_mobile_apps]
+  targets: [web, agent_mcp]
+}
+
+actor Customer
+actor Practitioner
+actor Owner extends Practitioner
+actor BookingAgent
+
+entity Service {
+  fields: [name: Text unique, duration: Duration, price: Money, deposit: Money, status: Status]
+  lifecycle: [draft, active, retired]
+  invariant: "name is unique"
+  invariant: "price is never negative"
+  invariant: "deposit is never negative"
+  invariant: "deposit never exceeds price"
+  privacy: "public catalogue of active services; only the owner edits prices and deposits"
+}
+
+entity PractitionerProfile {
+  fields: [name: Text unique, specialty: Text, status: Status]
+  lifecycle: [invited, active, paused, retired]
+  invariant: "name is unique"
+  privacy: "public name and specialty for booking; private details visible only to the owner"
+}
+
+entity Booking {
+  fields: [customer: Customer, practitioner: Practitioner, service: Service, slot: TimeRange, price: Money, deposit: Money, status: Status, idempotency_key: Text]
+  lifecycle: [requested, confirmed, completed, cancelled]
+  invariant: "no two confirmed bookings overlap for one practitioner"
+  invariant: "price is never negative"
+  invariant: "deposit is never negative"
+  invariant: "price and deposit agreed at booking never change afterwards"
+  privacy: "visible only to the booking customer, the assigned practitioner, and the owner; a booking agent only under that customer's explicit consent"
+}
+
+entity Payment {
+  fields: [booking: Booking, customer: Customer, amount: Money, status: Status, idempotency_key: Text unique, provider_reference: Text optional]
+  lifecycle: [initiated, succeeded, failed, refunded]
+  invariant: "amount is never negative"
+  invariant: "idempotency_key is unique"
+  privacy: "visible only to the paying customer and the owner; every payment is audited"
+}
+
+entity Refund {
+  fields: [booking: Booking, payment: Payment, amount: Money, status: Status, idempotency_key: Text unique, reason: Text]
+  lifecycle: [requested, approved, issued, rejected]
+  invariant: "amount is never negative"
+  invariant: "idempotency_key is unique"
+  invariant: "refund amount never exceeds the deposit actually paid"
+  privacy: "visible only to the refunded customer and the owner; every refund is audited"
+}
+
+entity ConsentRecord {
+  fields: [customer: Customer, agent: BookingAgent, scope: Text, expires_on: Date, status: Status]
+  lifecycle: [granted, revoked, expired]
+  invariant: "all fields required"
+  privacy: "visible to the granting customer and the owner; the agent sees only its own scope and expiry"
+}
+
+operation BrowseAvailability {
+  actor: Customer
+  input: [service: Service, practitioner: Practitioner]
+  effect: "list active practitioners, active services with price and deposit, and free times with no confirmed booking"
+  failure: "NoFreeTimes: say so plainly, offer other practitioners, other days, and a waitlist request, never a dead end"
+  offline: "show the last synced catalogue and times marked stale with their sync time; booking is not promised offline"
+}
+
+operation BookSlot {
+  actor: Customer
+  input: [practitioner: Practitioner, service: Service, slot: TimeRange, idempotency_key: Text, on_behalf_of: Customer optional, consent: ConsentRecord optional]
+  effect: "create Booking with status requested"
+  failure: "NoConsent: an agent booking for a customer without that customer's explicit, limited, unexpired consent is refused; SlotTaken: the slot was taken while booking; offer the nearest free times for that practitioner and never double-book; a retried request with the same idempotency key returns the original booking"
+  offline: "an agent booking for a customer refuses offline because consent must be verified live; a customer booking saves as a local draft only, say clearly the slot is not held, and submit it for reconciliation on reconnect; if taken by then, offer nearest free times"
+}
+
+
+operation PayDeposit {
+  actor: Customer
+  input: [booking: Booking, amount: Money, idempotency_key: Text]
+  requires: "booking is requested, amount equals the deposit agreed at booking, and the payer is the booking customer or an agent under that customer's consent"
+  effect: "create Payment with status succeeded; move Booking to confirmed where id = booking"
+  failure: "PaymentFailed: booking stays requested and unconfirmed, show the reason, offer retry with a different method or release the slot; a retried payment with the same idempotency key returns the original receipt and never charges twice; SlotTaken: if the slot was confirmed by someone else first, do not charge and offer nearest free times"
+  offline: "refuse payment offline and say so plainly; no charge is attempted, the booking stays requested, and the customer is offered retry when back online"
+}
+
+operation CancelBooking {
+  actor: Customer
+  input: [booking: Booking, consent: ConsentRecord optional]
+  requires: "the booking belongs to this customer, or an agent holds that customer's explicit, limited, unexpired consent covering cancellation; the booking is requested or confirmed, and starts at least 24 hours from now for a deposit refund"
+  effect: "move Booking to cancelled where id = booking"
+  failure: "CompletedBooking: a completed booking cannot be cancelled as if it never happened; show its record and offer contacting the owner. LateCancellation: inside 24 hours, explain the deposit is kept under the cancellation policy before confirming"
+  offline: "queue the cancellation with its local timestamp, warn that the slot and any refund are not final until reconnect, and reconcile in timestamp order on reconnect"
+}
+
+
+operation ViewMyBookings {
+  actor: Customer
+  input: [customer: Customer]
+  effect: "list only this customer's own bookings with practitioner, service, time, agreed price, deposit paid, and status"
+  failure: "NoBookings: show an honest empty state and offer browsing practitioners and free times"
+  offline: "show the customer's last synced bookings marked stale with their sync time"
+}
+
+operation ViewDaySchedule {
+  actor: Practitioner
+  input: [date: Date]
+  effect: "list this practitioner's bookings for the day in time order with customer name, service, and status"
+  failure: "NoBookingsToday: show an honest empty day and the next booked day, never a blank screen"
+  offline: "show the last synced day marked stale; completing bookings waits for reconnect"
+}
+
+operation ViewAllBookings {
+  actor: Owner
+  input: [date: Date]
+  effect: "list every practitioner's bookings for the day in time order, with deposits paid, refunds pending, and exceptions needing the owner"
+  failure: "NoBookingsToday: show an honest empty day across the studio and the next booked day"
+  offline: "show the last synced studio day marked stale; refunds and exceptions wait for reconnect"
+}
+
+operation CompleteBooking {
+  actor: Practitioner
+  input: [booking: Booking]
+  requires: "the booking is confirmed, assigned to this practitioner, and its time has arrived"
+  effect: "move Booking to completed where id = booking"
+  failure: "NotConfirmed: an unconfirmed or cancelled booking cannot be completed; show its status and offer contacting the owner"
+  offline: "queue the completion and reconcile on reconnect, warning it is not final until synced"
+}
+
+operation RefundDeposit {
+  actor: Owner
+  input: [booking: Booking, payment: Payment, amount: Money, reason: Text, idempotency_key: Text]
+  requires: "owner authority, amount no more than the deposit actually paid, and the booking was cancelled in good time or the studio is at fault"
+  effect: "create Refund with status issued; move Payment to refunded where id = payment"
+  failure: "RefundFailed: keep the refund requested, show the provider reason, and offer retry; a retried refund with the same idempotency key returns the original refund and never pays twice; NotOwner: only the owner may refund"
+  offline: "refuse refunds offline and say so; no money moves until reconnected and re-verified"
+}
+
+operation CreateService {
+  actor: Owner
+  input: [name: Text, duration: Duration, price: Money, deposit: Money]
+  effect: "create Service with status active"
+  failure: "DuplicateService: a service with that name exists; offer editing it instead of creating a second one"
+  offline: "refuse catalogue changes offline and say so; prices must never diverge between devices"
+}
+
+operation RegisterPractitioner {
+  actor: Owner
+  input: [name: Text, specialty: Text]
+  effect: "create PractitionerProfile with status active"
+  failure: "DuplicatePractitioner: that name is already registered; offer opening the existing profile"
+  offline: "refuse roster changes offline and say so"
+}
+
+operation GrantConsent {
+  actor: Customer
+  input: [agent: BookingAgent, scope: Text, expires_on: Date]
+  effect: "create ConsentRecord with status granted"
+  failure: "ScopeTooBroad: refuse open-ended consent; ask the customer to name the operations, services, deposit limit, and expiry date"
+  offline: "refuse granting consent offline and say so; consent must be recorded live before any agent acts"
+}
+
+operation RevokeConsent {
+  actor: Customer
+  input: [consent: ConsentRecord]
+  effect: "move ConsentRecord to revoked where id = consent"
+  failure: "AlreadyRevoked: show when it was revoked and confirm the agent can no longer act"
+  offline: "queue the revocation, warn the agent may still act until reconnect, and apply it first on reconnect"
+}
+
+journey BrowseAndBook {
+  steps: [BrowseAvailability, choose_practitioner_service_and_time, BookSlot, PayDeposit, confirmation_with_agreed_price]
+  empty: "no free times: say so, offer other practitioners, other days, and a waitlist request"
+  error: "slot taken while booking: offer nearest free times; payment failure: booking stays unconfirmed, offer retry or release the slot, never charge twice"
+  offline: "browse the stale-marked cached catalogue; a booking made offline is a local draft only, the slot is not held, and it reconciles on reconnect or offers nearest free times"
+}
+
+journey CancelMyBooking {
+  steps: [ViewMyBookings, review_cancellation_terms, CancelBooking, cancellation_confirmation]
+  empty: "no upcoming bookings: say so and offer browsing practitioners and free times"
+  error: "completed booking: it cannot be cancelled, show its record and offer contacting the owner; late cancellation: explain the deposit outcome before confirming"
+  offline: "queue the cancellation with its timestamp and warn the slot and refund are not final until reconnect"
+}
+
+journey PractitionerDay {
+  steps: [ViewDaySchedule, day_at_a_glance, CompleteBooking]
+  empty: "no bookings today: show an honest empty day and the next booked day"
+  error: "booking not confirmed: show its status and offer contacting the owner instead of completing it"
+  offline: "show the stale-marked cached day; completions queue and reconcile on reconnect"
+}
+
+journey OwnerDay {
+  steps: [ViewAllBookings, studio_day_at_a_glance, RefundDeposit, exceptions_resolved]
+  empty: "no bookings today: show an honest empty studio day and the next booked day"
+  error: "refund failure: keep it requested with the provider reason and offer retry; never pay a refund twice"
+  offline: "show the stale-marked cached studio day; refunds refuse offline and wait for reconnect"
+}
+
+journey ManageAgentConsent {
+  steps: [GrantConsent, review_agent_scope_and_expiry, RevokeConsent]
+  empty: "no agent has consent: say so and offer granting limited consent to a named agent"
+  error: "scope too broad: refuse open-ended consent and ask for named operations, services, deposit limit, and expiry"
+  offline: "granting consent refuses offline; revocation queues, warns the agent may still act until reconnect, and applies first on reconnect"
+}
+
+journey AgentBooking {
+  steps: [BookSlot, CancelBooking]
+  empty: "no consent on record: the agent sees nothing of the customer's and is told to ask the customer to grant limited consent"
+  error: "consent expired, revoked, or out of scope: refuse, name the limit hit, and offer asking the customer to renew or widen it"
+  offline: "agent booking and cancellation refuse offline because consent must be verified live"
+}
+
+design StudioDesign {
+  palette: "warm cream ground, near-black ink text, one burnt-orange accent; bright daylight studio feel, never dark or moody"
+  type: "Fraunces serif for headlines, Atkinson Hyperlegible for body and prices; five sizes maximum, tabular figures for times and money"
+  voice: "direct and warm, no hype; every label says what happens next and every price states the deposit due today"
+  motion: "fast and physical; confirmation lands with weight, the day board settles into place, nothing floats or glows"
+  background: "#FFF8EC"
+  ink: "#1C1917"
+  accent: "#9A3412"
+  font: "Fraunces, Georgia, serif"
+}
+
+surface CustomerApp {
+  journeys: [BrowseAndBook, CancelMyBooking, ManageAgentConsent]
+  design: StudioDesign
+  actor: Customer
+}
+
+surface PractitionerApp {
+  journeys: [PractitionerDay]
+  design: StudioDesign
+  actor: Practitioner
+}
+
+surface OwnerConsole {
+  journeys: [OwnerDay]
+  design: StudioDesign
+  actor: Owner
+}
+
+surface AgentDesk {
+  journeys: [AgentBooking]
+  design: StudioDesign
+  actors: [BookingAgent, Customer]
+}
+
+policy Money {
+  rule: "every payment and refund is recorded and audited with amount, booking, actor, and idempotency key; a retried payment or refund never charges or pays twice; the price and deposit agreed at booking never change afterwards; refunds need the owner's authority and never exceed the deposit actually paid"
+}
+
+policy Access {
+  rule: "a customer only ever sees their own bookings and details; a practitioner sees only their own day; the owner sees everything; a booking agent acts only under that customer's explicit, limited, expiring, revocable consent, and revocation takes effect immediately on reconnect"
+}
+
+policy Cancellation {
+  rule: "cancelling at least 24 hours before the slot frees the slot and refunds the deposit in full through the owner; cancelling inside 24 hours frees the slot and the deposit is kept; a completed booking can never be cancelled"
+}
+
+policy BookingIntegrity {
+  rule: "no two confirmed bookings overlap for the same practitioner, including when two customers race for the same slot or a request is retried; the first confirmed booking wins and the other customer is offered the nearest free times without being charged"
+}
+
+consent DelegateBooking {
+  actor: Customer
+  operations: [BookSlot, CancelBooking, PayDeposit]
+  limits: "one named customer and one named agent, named operations and services only, deposit no more than the service deposit agreed at booking, stated expiry date, revocable by the customer at any time"
+}
+
+workflow DepositConfirmation {
+  trigger: PayDeposit
+  steps: [BookSlot, PayDeposit]
+  retry: "retry payment with the same idempotency key so a retry never charges twice"
+  failure: "payment failure leaves the booking requested and unconfirmed and offers retry or releasing the slot"
+  compensation: CancelBooking
+}
+
+unknown PaymentProvider {
+  blocks: [PayDeposit, RefundDeposit]
+  question: "Which payment provider should take deposits and issue refunds at launch, and in which currency?"
+  safe_default: "sandbox provider only; no real money moves until the owner chooses a provider"
+}

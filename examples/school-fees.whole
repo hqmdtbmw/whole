@@ -1,0 +1,237 @@
+# SchoolFees — term invoices, instalments and consent mandates for a school.
+# Exercises mandates/consent, money policy, typed Money fields, reminder and
+# instalment workflows, and an explicit unknown for the payment provider.
+
+product SchoolFees {
+  outcome: "Parents see the term invoice and pay in instalments under a mandate they control; the bursar reconciles every payment from one ledger."
+  non_goals: [admissions_marketing, payroll, transport_tracking]
+  targets: [web, android, server, agent_mcp]
+}
+
+actor Parent
+actor Bursar
+actor Admin extends Bursar
+
+entity Student {
+  fields: [admission_no: Text unique, name: Text, class_name: Text, guardian_phone: Phone, guardian_email: Email, status: Status]
+  lifecycle: [applicant, enrolled, suspended, graduated, withdrawn]
+  invariant: "admission_no is unique for every student record"
+  invariant: "a student is enrolled only with a reachable guardian contact"
+  privacy: "visible to the linked Parent, the Bursar, and Admin; never to other parents"
+}
+
+entity Invoice {
+  fields: [reference: Text unique, student: Student, term: Text, total: Money, paid_total: Money, balance: Money, due_date: Date, instalments: Quantity, status: Status]
+  lifecycle: [draft, issued, overdue, part_paid, paid, void]
+  invariant: "reference is unique for every invoice"
+  invariant: "paid_total never goes below zero and never exceeds total"
+  invariant: "balance never goes below zero"
+  privacy: "visible to the linked Parent, the Bursar, and Admin only"
+}
+
+entity Payment {
+  fields: [reference: Text unique, invoice: Invoice, amount: Money, method: Text, paid_on: Date, status: Status]
+  lifecycle: [initiated, confirmed, failed, refunded, void]
+  invariant: "reference is unique for every payment attempt"
+  invariant: "amount never goes below zero"
+  privacy: "visible to the paying Parent, the Bursar, and Admin; receipts show amount and reference only"
+}
+
+entity Mandate {
+  fields: [reference: Text unique, invoice: Invoice, guardian_phone: Phone, per_charge_limit: Money, total_limit: Money, expires_on: Date, status: Status]
+  lifecycle: [active, paused, revoked, expired]
+  invariant: "reference is unique for every mandate"
+  invariant: "per_charge_limit never goes below zero"
+  invariant: "total_limit never goes below zero"
+  privacy: "visible to the granting Parent, the Bursar, and Admin; limits are never shown to other parents"
+}
+
+operation EnrolStudent {
+  actor: Bursar
+  input: [admission_no: Text, name: Text, class_name: Text, guardian_phone: Phone, guardian_email: Email]
+  effect: "create Student with status enrolled"
+  failure: "DuplicateAdmission: open the existing student record instead of a second one"
+  offline: "enrol now on the bursar device, reconcile on reconnect, earliest record wins"
+}
+
+operation IssueInvoice {
+  actor: Bursar
+  input: [reference: Text, student: Student, term: Text, total: Money, paid_total: Money, balance: Money, due_date: Date, instalments: Quantity]
+  requires: "student is enrolled and opening paid_total and balance agree with total"
+  effect: "create Invoice with status issued"
+  failure: "DuplicateReference: an invoice with that reference exists, open it instead of issuing a second one"
+  offline: "draft the invoice offline, issue and notify the parent only on reconnect"
+}
+
+operation GrantMandate {
+  actor: Parent
+  input: [reference: Text, invoice: Invoice, guardian_phone: Phone, per_charge_limit: Money, total_limit: Money, expires_on: Date]
+  requires: "parent confirms the per-charge cap, total cap, named invoice and expiry in plain language"
+  effect: "create Mandate with status active"
+  failure: "MandateRefused: keep manual payment open, never schedule a charge without explicit consent"
+  offline: "record the intent on device, activate the mandate only after reconnect and re-confirmation"
+}
+
+operation PayInstalment {
+  actor: Parent
+  input: [reference: Text, invoice: Invoice, amount: Money, method: Text, paid_on: Date]
+  requires: "an active mandate covers this invoice and amount, or the parent confirms this single payment"
+  effect: "create Payment with status confirmed; increment Invoice.paid_total by amount"
+  failure: "PaymentFailed: invoice balance is unchanged, offer retry, bank transfer, or cash at the bursar office"
+  offline: "never charge offline; queue the intent and charge only on reconnect under the mandate"
+}
+
+operation SendFeeReminder {
+  actor: Bursar
+  input: [invoice: Invoice]
+  requires: "invoice is issued, overdue or part_paid with a balance still owed"
+  effect: "record a reminder against the invoice for the linked parent"
+  failure: "ReminderUndelivered: flag the guardian contact for the bursar, never message the student"
+  offline: "queue reminders on the bursar device and send on reconnect, oldest due date first"
+}
+
+operation RefundPayment {
+  actor: Admin
+  input: [payment: Payment, amount: Money, reason: Text]
+  requires: "refund goes to the original payment method and never exceeds the amount paid"
+  effect: "move Payment to refunded"
+  failure: "AlreadyRefunded: show the earlier refund reference and stop, never refund twice"
+  offline: "queue the refund for Admin approval, execute only on reconnect with audit"
+}
+
+operation VoidInvoice {
+  actor: Admin
+  input: [invoice: Invoice, reason: Text]
+  requires: "no confirmed payment stands against the invoice, or those payments are refunded first"
+  effect: "move Invoice to void"
+  failure: "PaymentsExist: refund or transfer the payments first, the ledger is never silently erased"
+  offline: "queue the void for Admin approval, apply on reconnect so parents never see a vanished invoice"
+}
+
+operation RevokeMandate {
+  actor: Parent
+  input: [mandate: Mandate]
+  effect: "move Mandate to revoked"
+  failure: "AlreadyRevoked: confirm no future charge is scheduled and offer manual payment"
+  offline: "revoke on device immediately, block queued charges, and confirm revocation on reconnect"
+}
+
+journey ParentPaysFees {
+  steps: [view_invoice, GrantMandate, choose_instalments, PayInstalment, receipt]
+  empty: "no invoice this term: show the term dates and when invoices are issued, offer the bursar contact"
+  error: "payment failed: balance unchanged, retry or pay by transfer or cash, receipt reference kept"
+  offline: "show the last synced invoice and balance honestly, queue payment intent, never charge offline"
+}
+
+journey BursarTermBilling {
+  steps: [EnrolStudent, IssueInvoice, SendFeeReminder, reconcile_payments]
+  empty: "no students enrolled yet: offer enrolment first, invoices cannot be issued to nobody"
+  error: "duplicate reference or admission number: open the existing record, never create a second ledger entry"
+  offline: "enrol and draft offline, issue invoices and send reminders on reconnect in due-date order"
+}
+
+journey AdminOversight {
+  steps: [review_overdue, VoidInvoice, RefundPayment, audit_trail]
+  empty: "nothing overdue: show the term collection summary and the next due dates"
+  error: "refund or void blocked by standing payments: show the blocking payments and the safe next step"
+  offline: "review the last synced ledger read-only, queue approvals, execute money moves only on reconnect"
+}
+
+design LedgerDesign {
+  palette: "ivory ledger paper, dark cocoa ink, one burgundy accent; bright registrar daylight, ruled lines instead of floating panels"
+  type: "serif ledger headings and amounts, plain sans form labels; five sizes maximum, amounts always tabular"
+  voice: "respectful and exact; amount, due date and next step first, never shaming a child for fees"
+  motion: "still and ledger-like; a confirmed payment stamps in once, nothing bounces or glows"
+  background: "#FBF1DC"
+  ink: "#2B1608"
+  accent: "#7A1E2B"
+  font: "Georgia, 'Times New Roman', serif"
+  skin: warm
+  components: [tabs, scrollbar]
+  component_budget: 45000
+  dark: auto
+  density: comfortable
+  rtl: auto
+}
+
+surface ParentApp {
+  journeys: [ParentPaysFees]
+  design: LedgerDesign
+  actors: [Parent]
+}
+
+surface BursarDesk {
+  journeys: [BursarTermBilling]
+  design: LedgerDesign
+  actors: [Bursar]
+}
+
+surface AdminConsole {
+  journeys: [AdminOversight]
+  design: LedgerDesign
+  actors: [Admin]
+}
+
+policy Money {
+  rule: "every payment and refund audited with reference and actor; charges idempotent by payment reference; refunds need Admin and return to the original method; no charge above the mandate caps or the invoice balance"
+}
+
+policy Access {
+  rule: "a Parent sees only their own children, invoices, payments and mandates; Bursar runs billing; Admin alone voids invoices and refunds payments"
+}
+
+policy Reminders {
+  rule: "reminders go to the linked parent only, at most weekly while a balance remains, and stop the moment the invoice is paid or void; fee status is never announced to students or other parents"
+}
+
+consent InstalmentMandate {
+  actor: Parent
+  operations: [GrantMandate, PayInstalment, RevokeMandate]
+  limits: "named invoice only, per-charge and total caps set by the parent in minor units, expires at term end, revocable anytime with immediate effect on queued charges"
+  revocable: "Parent can revoke in the app or at the bursar office, revocation is audited and confirmed to the parent"
+}
+
+consent RefundAuthority {
+  actor: Admin
+  operations: [RefundPayment]
+  limits: "refunds only to the original payment method, capped at the amount actually paid, reason required, every refund audited"
+  revocable: "Admin authority is reviewed each term and can be withdrawn by the school owner"
+}
+
+workflow FeeReminders {
+  trigger: "7 days before due_date, on due_date, then weekly while a balance remains"
+  steps: [find_unpaid_invoices, SendFeeReminder, record_delivery]
+  failure: "undelivered reminders are flagged to the Bursar, the invoice and balance are never changed by a reminder"
+  retry: "retry an undelivered reminder once the next day, then flag the guardian contact for the bursar"
+  compensation: "stop all further reminders immediately when the invoice is paid or void and confirm the stop to the parent"
+}
+
+workflow InstalmentSchedule {
+  trigger: "a mandate is granted for an issued invoice"
+  steps: [schedule_instalment_dates, PayInstalment, send_receipt]
+  failure: "pause the schedule, notify parent and bursar, and offer manual payment; never charge beyond the mandate"
+  retry: "retry a failed charge once after 3 days only inside the mandate caps, then pause and ask the parent"
+  compensation: "refund any duplicate charge in full to the original method and keep the schedule paused until the parent re-authorises"
+}
+
+budget ParentAppBudget {
+  metric: "android install size"
+  limit: "40MB"
+}
+
+budget BillingOperations {
+  metric: "operations per day"
+  limit: "5000"
+}
+
+logic InstalmentPlan {
+  input: [total, instalments, due_date]
+  output: [schedule]
+  rule: "split total into equal instalments with the remainder on the first instalment, last instalment on or before due_date"
+}
+
+unknown PaymentProvider {
+  blocks: [PayInstalment, RefundPayment]
+  question: "Paystack, Flutterwave, or bank transfer plus cash at the bursar office at launch?"
+  safe_default: bank_transfer_and_cash
+}

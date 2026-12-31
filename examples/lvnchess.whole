@@ -1,0 +1,571 @@
+# LvnChess — chess club and tournament operations in one product graph.
+# Members register, enter tournaments, pay entry fees under a guardian or
+# player mandate, arbiters pair rounds and confirm results, ratings are
+# recalculated and published, coaches schedule lessons, and spectators
+# follow pairings and standings without seeing private member data.
+
+product LvnChess {
+  outcome: "Players enter club tournaments and see pairings, results and ratings they can trust; arbiters run rounds from one board; parents pay junior entry fees under a mandate they control."
+  non_goals: [online_play_engine, chess_video_streaming, equipment_shop]
+  targets: [web, android, server, agent_mcp]
+}
+
+actor Player
+actor Coach
+actor Arbiter extends Coach
+actor Parent
+actor ClubOwner
+actor Admin extends ClubOwner
+actor Spectator
+
+entity Member {
+  fields: [member_code: Text unique, full_name: Text, email: Email private, phone: Phone private, date_of_birth: Date owner_only, guardian_name: Text optional, guardian_phone: Phone optional, section: Text, rating: Integer, games_played: Quantity, status: Status]
+  lifecycle: [applied, active, suspended, lapsed]
+  invariant: "member_code is unique for every member record"
+  invariant: "a junior member is active only with a named guardian and a reachable guardian phone"
+  privacy: "full record visible to the member, their linked Parent, Coach, Arbiter and Admin; Spectator sees name, section and rating only, never date of birth, phone or email"
+  computed: "rating = elo(matches, base=1200, k=32, status=confirmed)"
+  computed: "games_played = count(matches where status = confirmed)"
+}
+
+entity Tournament {
+  fields: [tournament_code: Text unique, name: Text, venue: Text, starts_on: Date, entry_fee: Money, capacity: Quantity, entered_count: Quantity, rounds_total: Quantity, time_control: Text, status: Status]
+  lifecycle: [draft, entries_open, in_progress, completed, cancelled]
+  invariant: "tournament_code is unique for every tournament"
+  invariant: "entry_fee never goes below zero"
+  invariant: "entered_count never goes below zero"
+  invariant: "entered_count never exceeds capacity"
+  privacy: "name, venue, dates, fee and standings are public to Spectator; the entry list shows names and sections only"
+}
+
+entity Entry {
+  fields: [entry_reference: Text unique, member: Member, tournament: Tournament, fee_due: Money, fee_paid: Money, status: Status]
+  lifecycle: [entered, waitlisted, checked_in, completed, withdrawn]
+  invariant: "entry_reference is unique for every entry"
+  invariant: "fee_due never goes below zero"
+  invariant: "fee_paid never goes below zero and never exceeds fee_due"
+  invariant: "a member has at most one active entry in one tournament"
+  invariant: "composite: distinct [member, tournament] where status in [entered, checked_in]"
+  privacy: "visible to the entered Player, their linked Parent, Arbiter and Admin; Spectator sees the name on the entry list, never fee or payment state"
+}
+
+entity Round {
+  fields: [round_reference: Text unique, tournament: Tournament, round_number: Quantity, starts_on: Date, status: Status]
+  lifecycle: [draft, paired, in_play, completed, cancelled]
+  invariant: "round_reference is unique for every round"
+  invariant: "round_number never goes below zero"
+  invariant: "a tournament has at most one round in play at any time"
+  privacy: "pairings and results public once paired; draft pairings visible to Arbiter and Admin only"
+}
+
+entity Match {
+  fields: [match_reference: Text unique, tournament: Tournament, round: Round, white: Member, black: Member, board_number: Quantity, "result_code: Enum[white_win", draw, black_win, bye, "forfeit] optional", status: Status]
+  lifecycle: [paired, in_play, result_reported, confirmed, disputed, resolved, forfeited]
+  invariant: "match_reference is unique for every match"
+  invariant: "board_number never goes below zero"
+  invariant: "white and black are never the same member in one match"
+  invariant: "a member has at most one match in one round"
+  privacy: "pairing, board and confirmed result public; dispute notes visible to the two players, their guardians if junior, Arbiter and Admin only"
+}
+
+entity Rating {
+  fields: [rating_reference: Text unique, member: Member, tournament: Tournament, rating_before: Quantity, rating_after: Quantity, change_points: Integer, status: Status]
+  lifecycle: [pending, calculated, published, superseded]
+  invariant: "rating_reference is unique for every rating record"
+  invariant: "rating_before never goes below zero"
+  invariant: "rating_after never goes below zero"
+  privacy: "published rating public with the member name and section; calculation workings visible to the member, linked Parent, Arbiter and Admin"
+}
+
+entity Payment {
+  fields: [payment_reference: Text unique, entry: Entry, amount: Money, method: Text, paid_on: Date, status: Status]
+  lifecycle: [initiated, confirmed, failed, refunded, void]
+  invariant: "payment_reference is unique for every payment attempt"
+  invariant: "amount never goes below zero"
+  privacy: "visible to the paying Player or Parent, Arbiter and Admin; receipts show amount, entry and reference only, never card or account details"
+}
+
+entity Mandate {
+  fields: [mandate_reference: Text unique, entry: Entry, guardian_phone: Phone, per_charge_limit: Money, total_limit: Money, expires_on: Date, status: Status]
+  lifecycle: [active, paused, revoked, expired]
+  invariant: "mandate_reference is unique for every mandate"
+  invariant: "per_charge_limit never goes below zero"
+  invariant: "total_limit never goes below zero"
+  privacy: "visible to the granting Parent or Player and Admin; limits are never shown to other members, coaches or spectators"
+}
+
+entity Lesson {
+  fields: [lesson_reference: Text unique, coach: Coach, student: Member, slot: TimeRange, fee: Money, status: Status]
+  lifecycle: [requested, scheduled, completed, cancelled, no_show]
+  invariant: "lesson_reference is unique for every lesson"
+  invariant: "fee never goes below zero"
+  invariant: "no two scheduled lessons overlap for one coach"
+  invariant: "composite: distinct [lesson_reference]; disjoint slot for coach"
+  privacy: "visible to the student, their linked Parent, the Coach and Admin; never on the public board"
+}
+
+entity Announcement {
+  fields: [announcement_reference: Text unique, title: Text, body: Text, audience: Text, published_on: Date, status: Status]
+  lifecycle: [draft, published, archived]
+  invariant: "announcement_reference is unique for every announcement"
+  privacy: "published announcements visible to their named audience; drafts visible to ClubOwner and Admin only"
+}
+
+operation RegisterMember {
+  actor: Player
+  input: [member_code: Text, full_name: Text, email: Email private, phone: Phone private, date_of_birth: Date owner_only, guardian_name: Text, guardian_phone: Phone, section: Text]
+  requires: "a junior section registration names a guardian with a reachable phone before approval"
+  effect: "create Member with status applied"
+  failure: "DuplicateMemberCode: open the existing member record instead of registering a second one"
+  offline: "register on device and show the member code as pending approval, confirm on reconnect"
+}
+
+operation ApproveMember {
+  actor: Admin
+  input: [member: Member, member_code: Text]
+  requires: "junior members have a named guardian and reachable guardian phone on the record"
+  effect: "move Member to active where member_code = member_code"
+  failure: "GuardianMissing: keep the member applied and ask the guardian to complete their contact details"
+  offline: "queue the approval on the club device, member sees active only after reconnect confirms it"
+}
+
+operation CreateTournament {
+  actor: ClubOwner
+  input: [tournament_code: Text, name: Text, venue: Text, starts_on: Date, entry_fee: Money, capacity: Quantity, entered_count: Quantity, rounds_total: Quantity, time_control: Text]
+  requires: "capacity covers the boards the venue actually has and the time control is stated in plain language"
+  effect: "create Tournament with status draft"
+  failure: "DuplicateTournamentCode: open the existing tournament instead of creating a second one"
+  offline: "draft the tournament offline, publish nothing until reconnect"
+}
+
+operation OpenEntries {
+  actor: ClubOwner
+  input: [tournament: Tournament, tournament_code: Text]
+  requires: "venue, dates, entry fee, capacity and rounds are final before entries open"
+  effect: "move Tournament to entries_open where tournament_code = tournament_code"
+  failure: "TournamentIncomplete: name the missing detail and keep entries closed, never take fees for an undefined event"
+  offline: "queue the opening, entries open only on reconnect so no player enters a tournament others cannot see"
+}
+
+operation EnterTournament {
+  actor: Player
+  input: [entry_reference: Text, member: Member, tournament: Tournament, fee_due: Money, fee_paid: Money, tournament_code: Text]
+  requires: "member is active, entries are open, and entered_count is below capacity or the entry is waitlisted honestly"
+  effect: "create Entry with status entered; increment Tournament.entered_count by 1 where tournament_code = tournament_code"
+  failure: "TournamentFull: offer the waitlist and the next tournament, never oversell a board"
+  offline: "record the entry intent on device with its reference, confirm the place or waitlist position on reconnect"
+}
+
+operation WithdrawEntry {
+  actor: Player
+  input: [entry: Entry, tournament_code: Text, reason: Text]
+  requires: "withdrawal before pairings are published, or the arbiter records the forfeit consequence first"
+  effect: "move Entry to withdrawn; decrement Tournament.entered_count by 1 where tournament_code = tournament_code"
+  failure: "RoundAlreadyPaired: talk to the arbiter, the pairing stands until the arbiter re-pairs or records a forfeit"
+  offline: "record the withdrawal on device with timestamp, arbiter confirms the board consequence on reconnect"
+}
+
+operation GrantFeeMandate {
+  actor: Parent
+  input: [mandate_reference: Text, entry: Entry, guardian_phone: Phone, per_charge_limit: Money, total_limit: Money, expires_on: Date]
+  requires: "parent confirms the named entry, per-charge cap, total cap and expiry in plain language"
+  effect: "create Mandate with status active"
+  failure: "MandateRefused: keep manual payment open, never schedule a charge without explicit consent"
+  offline: "record the intent on device, activate the mandate only after reconnect and re-confirmation"
+}
+
+operation PayEntryFee {
+  actor: Parent
+  input: [payment_reference: Text, entry: Entry, amount: Money, method: Text, paid_on: Date, entry_reference: Text]
+  requires: "an active mandate covers this entry and amount, or the payer confirms this single payment; amount never exceeds the fee still owed"
+  effect: "create Payment with status confirmed; increment Entry.fee_paid by amount where entry_reference = entry_reference"
+  failure: "PaymentFailed: entry and fee owed are unchanged, offer retry, bank transfer, or cash at the club desk"
+  offline: "never charge offline; queue the intent and charge only on reconnect under the mandate"
+}
+
+operation RefundEntryFee {
+  actor: Admin
+  input: [payment: Payment, amount: Money, reason: Text, entry_reference: Text]
+  requires: "refund goes to the original payment method and never exceeds the amount paid for that entry"
+  effect: "move Payment to refunded; decrement Entry.fee_paid by amount where entry_reference = entry_reference"
+  failure: "AlreadyRefunded: show the earlier refund reference and stop, never refund twice"
+  offline: "queue the refund for Admin approval, execute only on reconnect with audit"
+}
+
+operation RevokeFeeMandate {
+  actor: Parent
+  input: [mandate: Mandate]
+  effect: "move Mandate to revoked"
+  failure: "AlreadyRevoked: confirm no future charge is scheduled and offer manual payment"
+  offline: "revoke on device immediately, block queued charges, and confirm revocation on reconnect"
+}
+
+operation CreateRound {
+  actor: Arbiter
+  input: [round_reference: Text, tournament: Tournament, round_number: Quantity, starts_on: Date]
+  requires: "the previous round is completed or the arbiter records why rounds overlap"
+  effect: "create Round with status draft"
+  failure: "DuplicateRoundReference: open the existing round instead of creating a second one"
+  offline: "draft the round on the arbiter device, players see it only when pairings publish on reconnect"
+}
+
+operation PairBoard {
+  actor: Arbiter
+  input: [match_reference: Text, tournament: Tournament, round: Round, white: Member, black: Member, board_number: Quantity]
+  requires: "both members are entered and checked in, neither already has a match this round, and colours are assigned by the pairing rule"
+  effect: "create Match with status paired"
+  failure: "MemberAlreadyPaired: show the existing board for that member, never pair one player twice in a round"
+  offline: "pair on the arbiter device from the last synced standings, publish only on reconnect"
+}
+
+operation PublishPairings {
+  actor: Arbiter
+  input: [round: Round, round_reference: Text]
+  requires: "every checked-in player has a board or a declared bye before pairings publish"
+  effect: "move Round to paired where round_reference = round_reference"
+  failure: "UnpairedPlayersRemain: name the unpaired players and keep the round in draft"
+  offline: "queue publication, announce pairings in the hall from the arbiter device and sync the same list on reconnect"
+}
+
+operation StartRound {
+  actor: Arbiter
+  input: [round: Round, round_reference: Text]
+  requires: "pairings are published and boards and clocks are set"
+  effect: "move Round to in_play where round_reference = round_reference"
+  failure: "PairingsNotPublished: publish pairings first, clocks never start on an unpublished board"
+  offline: "start the round in the hall and record the start time on device, sync on reconnect"
+}
+
+operation RecordResult {
+  actor: Player
+  input: [match: Match, match_reference: Text, result_code: Text]
+  requires: "result is one of the declared codes and both players are named on the board"
+  effect: "move Match to result_reported where match_reference = match_reference"
+  failure: "ResultCodeUnknown: show the allowed result codes and keep the match in play"
+  offline: "record the result on device with both players present, opponent confirms on reconnect or at the arbiter desk"
+}
+
+operation ConfirmResult {
+  actor: Arbiter
+  input: [match: Match, match_reference: Text]
+  requires: "both players agree the reported result, or the scoresheets settle it"
+  effect: "move Match to confirmed where match_reference = match_reference"
+  failure: "PlayersDisagree: keep the match result_reported and open the dispute path, never guess a result"
+  offline: "confirm on the arbiter device with both scoresheets, standings update on reconnect"
+}
+
+operation DisputeResult {
+  actor: Player
+  input: [match: Match, match_reference: Text, reason: Text]
+  requires: "dispute raised before the next round is paired, with the scoresheet or clock claim stated"
+  effect: "move Match to disputed where match_reference = match_reference"
+  failure: "DisputeWindowClosed: the confirmed result stands for pairing, the arbiter records the complaint for the club record"
+  offline: "record the dispute on device with timestamp, arbiter sees it first on reconnect before pairing the next round"
+}
+
+operation ResolveDispute {
+  actor: Arbiter
+  input: [match: Match, match_reference: Text, decision: Text]
+  requires: "both players or their guardians were heard and the decision cites the scoresheet or rule applied"
+  effect: "move Match to resolved where match_reference = match_reference"
+  failure: "EvidenceMissing: keep the match disputed and name the evidence still needed"
+  offline: "record the decision in the hall with both players present, publish the corrected standing on reconnect"
+}
+
+operation RecalculateRatings {
+  actor: Arbiter
+  input: [rating_reference: Text, member: Member, tournament: Tournament, rating_before: Quantity, rating_after: Quantity, change_points: Integer]
+  requires: "every match in the tournament is confirmed or resolved and the rating rule version is recorded"
+  effect: "create Rating with status calculated"
+  failure: "UnconfirmedResultsRemain: name the boards still open, ratings never move on unconfirmed results"
+  offline: "calculate on the arbiter device from confirmed results, publish only after reconnect so every member sees the same list"
+}
+
+operation PublishRatings {
+  actor: Arbiter
+  input: [rating: Rating, rating_reference: Text]
+  requires: "calculated ratings were checked against confirmed results and the previous published list"
+  effect: "move Rating to published where rating_reference = rating_reference"
+  failure: "RatingCheckFailed: keep the previous published list standing and show the discrepancy to the arbiter"
+  offline: "queue publication, the last published list stays public and labelled until reconnect"
+}
+
+operation ScheduleLesson {
+  actor: Coach
+  input: [lesson_reference: Text, coach: Coach, student: Member, slot: TimeRange, fee: Money]
+  requires: "student is an active member and a junior lesson is visible to the linked guardian"
+  effect: "create Lesson with status scheduled"
+  failure: "CoachSlotTaken: offer the coach's nearest free slots, never double-book a coach"
+  offline: "hold the slot on the coach device as pending, confirm to the guardian only on reconnect"
+}
+
+operation CancelLesson {
+  actor: Coach
+  input: [lesson: Lesson, lesson_reference: Text, reason: Text]
+  effect: "move Lesson to cancelled where lesson_reference = lesson_reference"
+  failure: "LessonAlreadyCompleted: the completed lesson stands, offer a new slot instead"
+  offline: "cancel on device and tell the guardian directly, sync the cancellation on reconnect"
+}
+
+operation PublishAnnouncement {
+  actor: ClubOwner
+  input: [announcement_reference: Text, title: Text, body: Text, audience: Text, published_on: Date]
+  requires: "audience is named and junior-facing announcements contain no private member details"
+  effect: "create Announcement with status published"
+  failure: "DuplicateAnnouncement: open the existing announcement instead of publishing a second copy"
+  offline: "draft offline, publish on reconnect so members never act on an announcement others cannot see"
+}
+
+journey PlayerEntersTournament {
+  steps: [RegisterMember, browse_tournaments, EnterTournament, view_pairings, RecordResult, view_standings]
+  empty: "no tournament open for entries: show the next club night and when entries open, offer a lesson meanwhile"
+  error: "tournament full or entry refused: offer the waitlist and the next tournament, never a dead end"
+  offline: "show last synced pairings and standings with their timestamp, queue entry and result reports"
+}
+
+journey ParentPaysAndFollows {
+  steps: [view_child_entry, GrantFeeMandate, PayEntryFee, receipt, follow_pairings]
+  empty: "child not entered yet: show open tournaments with fees and dates, and how to enter"
+  error: "payment failed: fee owed unchanged, retry or pay by transfer or cash at the club desk"
+  offline: "show the last synced entry and fee state honestly, queue payment intent, never charge offline"
+}
+
+journey ArbiterRunsRound {
+  steps: [CreateRound, PairBoard, PublishPairings, StartRound, ConfirmResult, resolve_disputes, publish_standings]
+  empty: "no checked-in players yet: show the entry list and check-in state before pairing anyone"
+  error: "unpaired player, disputed result or unconfirmed board: name the board and the next arbiter action"
+  offline: "run the round in the hall from the arbiter device, pairings and results sync in order on reconnect"
+}
+
+journey CoachSchedulesLesson {
+  steps: [view_students, ScheduleLesson, guardian_confirmation, CancelLesson]
+  empty: "no students yet: show how members request lessons and the coach's open slots"
+  error: "slot taken or student not active: offer nearest free slots and the membership step still needed"
+  offline: "hold slots as pending on the coach device, confirm to guardians only on reconnect"
+}
+
+journey OwnerRunsClub {
+  steps: [CreateTournament, OpenEntries, ApproveMember, PublishAnnouncement, review_fees, RefundEntryFee]
+  empty: "no tournaments or members yet: create the first tournament and invite members, in that order"
+  error: "duplicate code, missing guardian or blocked refund: open the existing record and show the safe next step"
+  offline: "draft tournaments and announcements offline, open entries and move money only on reconnect"
+}
+
+journey SpectatorFollowsStandings {
+  steps: [browse_tournaments, view_pairings, view_results, view_published_ratings]
+  empty: "no round paired yet: show the tournament schedule and when pairings publish"
+  error: "standings unavailable: show the last published standings with their timestamp, never invent a result"
+  offline: "show cached pairings, results and ratings labelled with when they were last synced"
+}
+
+design BoardDesign {
+  palette: "bone board-square ground, walnut ink, one tournament-green accent; bright club-hall daylight, score-sheet ruling instead of floating panels"
+  type: "Palatino serif for pairings and standings headings, plain sans form labels; five sizes maximum, board numbers and ratings always tabular"
+  voice: "calm and exact like a good arbiter; board, colour, result and next step first, never hype"
+  motion: "still and deliberate; a confirmed result stamps onto the score sheet once, nothing bounces or glows"
+  background: "#F7F1DF"
+  ink: "#241A10"
+  accent: "#14532D"
+  font: "Palatino, 'Palatino Linotype', Georgia, serif"
+  skin: editorial
+  components: [tabs, tooltip]
+  native_override: true
+  component_budget: 45000
+  dark: auto
+  density: comfortable
+  rtl: auto
+}
+
+surface PlayerApp {
+  journeys: [PlayerEntersTournament, SpectatorFollowsStandings]
+  design: BoardDesign
+  actors: [Player, Spectator]
+}
+
+surface ParentApp {
+  journeys: [ParentPaysAndFollows]
+  design: BoardDesign
+  actors: [Parent]
+}
+
+surface ArbiterDesk {
+  journeys: [ArbiterRunsRound, CoachSchedulesLesson]
+  design: BoardDesign
+  actors: [Arbiter, Coach]
+}
+
+surface ClubConsole {
+  journeys: [OwnerRunsClub]
+  design: BoardDesign
+  actors: [ClubOwner, Admin]
+}
+
+policy Money {
+  rule: "every entry fee payment and refund audited with reference and actor; charges idempotent by payment reference; refunds need Admin and return to the original method; no charge above the mandate caps or the fee still owed"
+}
+
+policy Access {
+  rule: "a Player sees their own entries, matches, lessons and rating workings; a Parent sees only their linked junior; Coach sees their students; Arbiter runs rounds; Admin approves members and refunds; Spectator sees public pairings, results and published ratings only"
+}
+
+policy Safeguarding {
+  rule: "junior members are active only with a named guardian; guardians see every entry, fee, lesson and dispute touching their child; no adult messages a junior directly through the product; date of birth, phone and email are never public"
+}
+
+policy FairPlay {
+  rule: "results stand only when both players agree or the arbiter decides from scoresheets; disputes close before the next pairing; ratings move only on confirmed or resolved results; every correction keeps the original record visible to the arbiter"
+}
+
+consent EntryFeeMandate {
+  actor: Parent
+  operations: [GrantFeeMandate, PayEntryFee, RevokeFeeMandate]
+  limits: "named entry only, per-charge and total caps set by the parent in minor units, expires on the tournament date, revocable anytime with immediate effect on queued charges"
+  revocable: "Parent can revoke in the app or at the club desk, revocation is audited and confirmed to the parent"
+}
+
+consent RefundAuthority {
+  actor: Admin
+  operations: [RefundEntryFee]
+  limits: "refunds only to the original payment method, capped at the amount actually paid for that entry, reason required, every refund audited"
+  revocable: "Admin authority is reviewed each season and can be withdrawn by the ClubOwner"
+}
+
+workflow ResultConfirmation {
+  trigger: "a player reports a match result"
+  steps: [notify_opponent, ConfirmResult, publish_standing]
+  failure: "opponent disagrees or does not respond: the match stays result_reported and the arbiter is called to the board"
+  retry: "remind the opponent once before the next pairing, then the arbiter decides from the scoresheets"
+  compensation: "a wrongly confirmed result is corrected through DisputeResult and ResolveDispute with the original record kept for audit"
+}
+
+workflow RatingRecalculation {
+  trigger: "the final round of a tournament is completed"
+  steps: [collect_confirmed_results, RecalculateRatings, PublishRatings]
+  failure: "unconfirmed or disputed boards remain: ratings stay on the previous published list and the open boards are named"
+  retry: "recalculate once every board is confirmed or resolved, never publish a partial rating list"
+  compensation: "a published rating found wrong is superseded by a corrected record, the wrong list is never silently edited"
+}
+
+workflow PairingPublication {
+  trigger: "check-in closes for a round"
+  steps: [CreateRound, PairBoard, PublishPairings, StartRound]
+  failure: "unpaired checked-in players remain: pairings stay in draft and the arbiter names who is unpaired and why"
+  retry: "re-pair the affected boards once before publication, published pairings change only by arbiter decision in the hall"
+  compensation: "a published pairing found wrong is withdrawn by the arbiter with a hall announcement and a corrected pairing published in its place"
+}
+
+budget PlayerAppBudget {
+  metric: "android install size"
+  limit: "35MB"
+}
+
+budget ClubOperations {
+  metric: "operations per day"
+  limit: "10000"
+}
+
+budget PairingLatency {
+  metric: "operation latency"
+  limit: "300ms"
+}
+
+logic SwissPairingRule {
+  input: [standings, colours_played, previous_opponents, byes]
+  output: [pairings]
+  rule: "pair within score groups, avoid repeat opponents, balance colours, give the bye to the lowest eligible player who has not had one"
+  algorithm: swiss
+  complexity: "O(n^2)"
+  contract: [deterministic, no_rematch, score_groups, bye_rotation, every_player_paired_or_bye, colour_balance]
+}
+
+logic RatingRule {
+  input: [rating_before, opponent_ratings, results, games_played]
+  output: [rating_after, change_points]
+  rule: "expected score from rating difference, actual score from confirmed results, change scaled by the declared K factor for the section"
+}
+
+logic TiebreakRule {
+  input: [scores, opponent_scores, head_to_head]
+  output: [standings_order]
+  rule: "order by score, then Buchholz, then Sonneborn-Berger, then head-to-head, declared before the first round"
+  complexity: "O(n^2)"
+  contract: [deterministic, terminates, pure]
+  tiebreaks: [buchholz, sonneborn_berger, direct_encounter, wins]
+}
+
+logic BracketRule {
+  input: [entrants, seeds, results]
+  output: [bracket, champion]
+  rule: "knockout sections use the declared bracket; winner of each board feeds the next slot; champion is the final winner"
+  bracket: "single_elimination seeded"
+  complexity: "O(n)"
+  contract: [deterministic, terminates, pure]
+}
+
+logic PrizeSplitRule {
+  input: [prize_pool, standings, prize_percentages]
+  output: [prize_shares]
+  rule: "ties share the combined places; integer minor units; largest remainder; shares total the pool exactly; each share is paid under the existing mandate and consent machinery"
+  complexity: "O(n log n)"
+  contract: [deterministic, terminates, pure]
+  prize_split: "50, 30, 20"
+}
+
+notification PairingsPublished {
+  actor: Player
+  channel: email
+  consent: "opted in at registration; guardian consent for juniors"
+  operation: PublishPairings
+  subject: "Pairings published"
+  template: "Hi {full_name}, pairings for {tournament_name} are published."
+}
+
+subscription StandingsLive {
+  actor: Spectator
+  channel: standings
+  empty: "no confirmed results yet"
+  entity: Match
+  events: [created, confirmed]
+}
+
+clock BoardClock {
+  duration: "10m"
+  expiry: FlagFall
+  increment: "5s"
+}
+
+unknown RatingSystem {
+  blocks: [RecalculateRatings, PublishRatings]
+  question: "Club Elo with a declared K factor, FIDE rating submission, or a national federation rating at launch?"
+  safe_default: club_elo_declared_k
+}
+
+unknown PaymentProvider {
+  blocks: [PayEntryFee, RefundEntryFee]
+  question: "Paystack, Flutterwave, or bank transfer plus cash at the club desk at launch?"
+  safe_default: bank_transfer_and_cash
+}
+
+unknown PairingFormat {
+  blocks: [PairBoard, PublishPairings]
+  question: "Swiss for every section, or round-robin for small junior sections and Swiss for open sections?"
+  safe_default: swiss_all_sections
+}
+
+view Standings {
+  entity: Match
+  filter: "status = confirmed"
+  group_by: [white]
+  aggregate: ["count as games"]
+  sort: ["games desc", "white asc"]
+  actor: Spectator
+  empty: "no confirmed results yet: pairings publish first, standings follow"
+}
+
+algorithm SwissPairing {
+  input: [players, previous_opponents, byes]
+  output: [pairings, bye]
+  contract: [deterministic, no_rematch, score_groups, bye_rotation, every_player_paired_or_bye, colour_balance]
+  complexity: "O(n^2)"
+  implementation: swiss
+}

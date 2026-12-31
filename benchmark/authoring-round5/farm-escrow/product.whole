@@ -1,0 +1,480 @@
+product FarmEscrow {
+  outcome: "Buyers fund escrow for farm produce orders and money is released in proportion to delivered quantity, split between farmer, aggregator and transporter, with refunds and arbitration for the rest."
+  non_goals: [lending, produce_price_setting, transport_routing]
+  targets: [web, android, agent_mcp]
+}
+
+actor Party
+actor Buyer extends Party
+actor Farmer extends Party
+actor Aggregator extends Party
+actor Transporter extends Party
+actor Arbitrator
+actor Operations
+
+entity Order {
+  fields: [order_ref: Text unique, buyer_ref: Text, farmer_ref: Text, aggregator_ref: Text, transporter_ref: Text, produce: Text, ordered_quantity: Quantity nonneg, unit: Text, total_minor: Integer nonneg, deposit_required_minor: Integer nonneg, farmer_pct: Decimal nonneg, aggregator_pct: Decimal nonneg, transporter_pct: Decimal nonneg, delivery_deadline: Date, status: Status]
+  lifecycle: [placed, funded, dispatched, partially_delivered, disputed, arbitrated, refund_pending, settled, cancelled, refunded]
+  invariant: "total_minor is never negative"
+  invariant: "deposit_required_minor is never negative"
+  privacy: "visible to the buyer, farmer, aggregator and transporter named on the order, and to Operations and an assigned Arbitrator"
+}
+
+entity ConsentMandate {
+  fields: [mandate_ref: Text unique, grantor_ref: Text, scope: Text, per_transaction_limit_minor: Integer nonneg, total_limit_minor: Integer nonneg, expires_on: Date, status: Status]
+  lifecycle: [active, revoked, expired, exhausted]
+  invariant: "per_transaction_limit_minor is never negative"
+  invariant: "total_limit_minor is never negative"
+  privacy: "visible to the granting buyer and Operations; other parties see only that a valid mandate exists"
+}
+
+entity EscrowHold {
+  fields: [escrow_ref: Text unique, order_ref: Text, mandate_ref: Text, grantor_ref: Text, amount_minor: Integer nonneg, released_minor: Integer nonneg, refunded_minor: Integer nonneg, ordered_quantity: Quantity nonneg, delivered_quantity: Quantity nonneg, status: Status]
+  lifecycle: [held, dispatched, partially_delivered, disputed, arbitrated, refund_pending, released, refunded, closed]
+  invariant: "released_minor is never negative"
+  invariant: "refunded_minor is never negative"
+  invariant: "amount_minor is never negative"
+  privacy: "visible to the parties named on the order and Operations; balances are never public"
+}
+
+entity DeliveryRecord {
+  fields: [delivery_ref: Text unique, order_ref: Text, delivered_quantity: Quantity nonneg, confirmed_by: Text, status: Status]
+  lifecycle: [confirmed, disputed, arbitrated, closed]
+  invariant: "delivered_quantity is never negative"
+  privacy: "visible to the parties named on the order, Operations and an assigned Arbitrator"
+}
+
+entity Settlement {
+  fields: [settlement_ref: Text unique, order_ref: Text, escrow_ref: Text, mandate_ref: Text, release_minor: Integer nonneg, farmer_minor: Integer nonneg, aggregator_minor: Integer nonneg, transporter_minor: Integer nonneg, status: Status]
+  lifecycle: [settled, disputed, reversed]
+  invariant: "release_minor is never negative"
+  privacy: "visible to the parties named on the order and Operations; each party sees their own share in full"
+}
+
+entity Refund {
+  fields: [refund_ref: Text unique, order_ref: Text, escrow_ref: Text, mandate_ref: Text, refund_minor: Integer nonneg, reason: Text, status: Status]
+  lifecycle: [settled, disputed, reversed]
+  invariant: "refund_minor is never negative"
+  privacy: "visible to the buyer, the parties named on the order and Operations"
+}
+
+entity LedgerEntry {
+  fields: [entry_ref: Text unique, order_ref: Text, reference_ref: Text, debit_account: Text, credit_account: Text, debit_minor: Integer nonneg, credit_minor: Integer nonneg, status: Status]
+  lifecycle: [posted, reversed]
+  invariant: "debit_minor is never negative"
+  invariant: "credit_minor is never negative"
+  privacy: "visible to Operations and, for their own orders, the parties named on the order; entries are append-only"
+}
+
+entity Dispute {
+  fields: [dispute_ref: Text unique, order_ref: Text, escrow_ref: Text, raised_by: Text, reason: Text, resolution: Text optional, status: Status]
+  lifecycle: [open, under_review, arbitrated, closed]
+  invariant: "one dispute_ref identifies one dispute"
+  privacy: "visible to the parties named on the order, Operations and the assigned Arbitrator"
+}
+
+consent BuyerEscrowConsent {
+  actor: Buyer
+  operations: [FundEscrow, DispatchOrder, ReleasePartialDelivery, RefundUndelivered, PostLedgerEntry]
+  limits: "per-transaction and cumulative total limits are set by the buyer on each ConsentMandate record in minor units, with an expiry date; revocable any time before a release or refund executes; no funding, release or refund without an active mandate naming the buyer and covering the operation"
+}
+
+operation CreateOrder {
+  actor: Buyer
+  input: [order_ref: Text, buyer_ref: Text, farmer_ref: Text, aggregator_ref: Text, transporter_ref: Text, produce: Text, ordered_quantity: Quantity, unit: Text, total_minor: Integer, deposit_required_minor: Integer, farmer_pct: Decimal, aggregator_pct: Decimal, transporter_pct: Decimal, delivery_deadline: Date]
+  effect: "create Order with status placed"
+  failure: "DuplicateOrderRef: show the existing order and offer to open it instead of creating a second order; split percentages that do not sum to exactly 100 are refused at release, so show the three percentages and their sum before saving"
+  offline: "queue the order as a draft on the device and submit on reconnect; an offline draft is never shown as placed and cannot be funded"
+}
+
+operation GrantMandate {
+  actor: Buyer
+  input: [mandate_ref: Text, grantor_ref: Text, scope: Text, per_transaction_limit_minor: Integer, total_limit_minor: Integer, expires_on: Date]
+  effect: "create ConsentMandate with status active"
+  failure: "InvalidMandate: if either limit is missing or the expiry is in the past, refuse and ask the buyer to set a per-transaction limit, a cumulative total limit and a future expiry; scope names one operation such as fund_escrow, release_escrow or refund_escrow, or * for all three"
+  offline: "refuse offline; a consent mandate is only granted with a live connection so its limits and expiry are recorded before any money moves"
+}
+
+operation RevokeMandate {
+  actor: Buyer
+  input: [mandate_ref: Text]
+  effect: "move ConsentMandate to revoked where mandate_ref = mandate_ref"
+  failure: "MandateNotFound: show the buyer their active mandates and offer to revoke one of those; revocation never reverses a release or refund that already settled"
+  offline: "queue the revocation and warn that money may still move under the mandate until the revocation syncs; show the pending state until confirmed"
+}
+
+operation FundEscrow {
+  actor: Buyer
+  input: [escrow_ref: Text, order_ref: Text, mandate_ref: Text, grantor_ref: Text, amount_minor: Integer, ordered_quantity: Quantity, today: Date, debit_account: Text, credit_account: Text, debit_minor: Integer, credit_minor: Integer]
+  effect: "create EscrowHold with status held; move Order to funded where order_ref = order_ref"
+  failure: "FundingRefused: if the amount differs from the stored order total, the mandate is absent, expired, revoked, over its per-transaction or cumulative total limit, or the ledger entry is unbalanced, refuse and write nothing; show which check failed and offer to amend the mandate or correct the amount, never fund a partial amount silently"
+  offline: "refuse offline; escrow funding needs a live mandate and balance check, so offer to save the intent and fund on reconnect"
+  money: "equals amount=amount_minor entity=Order ref=order_ref field=total_minor"
+  money: "mandate entity=ConsentMandate ref=mandate_ref actor=grantor_ref amount=amount_minor operation=fund_escrow actor_field=grantor_ref operation_field=scope limit_field=per_transaction_limit_minor total_limit_field=total_limit_minor usage_entity=EscrowHold usage_ref_field=mandate_ref usage_amount_field=amount_minor usage_accepted=[held, dispatched, partially_delivered, disputed, arbitrated, refund_pending, released, refunded, closed] expires_field=expires_on today=today active=[active]"
+  money: "ledger debit_account=debit_account credit_account=credit_account debit_amount=debit_minor credit_amount=credit_minor"
+}
+
+operation InitialiseEscrow {
+  actor: Operations
+  input: [escrow_ref: Text]
+  effect: "set EscrowHold.released_minor to 0 where escrow_ref = escrow_ref; set EscrowHold.refunded_minor to 0 where escrow_ref = escrow_ref; set EscrowHold.delivered_quantity to 0 where escrow_ref = escrow_ref"
+  failure: "EscrowNotFound: show Operations the funded orders awaiting initialisation; initialisation runs once immediately after funding and never resets a hold that has released or refunded anything"
+  offline: "refuse offline; counters are initialised on the server record before dispatch is allowed"
+}
+
+operation DispatchOrder {
+  actor: Aggregator
+  input: [order_ref: Text]
+  effect: "move Order to dispatched where order_ref = order_ref; move EscrowHold to dispatched where order_ref = order_ref"
+  failure: "DepositMissing: if no accepted escrow hold for this order sums to at least the stored deposit_required_minor on the order, refuse dispatch and tell the aggregator and buyer exactly how much deposit is stored versus required; the required amount is read from the order record, never from the dispatcher"
+  offline: "refuse offline; dispatch requires proof of the stored deposit, so show the last known deposit state as read-only and dispatch only after reconnecting"
+  money: "deposit entity=EscrowHold ref=order_ref reference_field=order_ref amount_field=amount_minor required_entity=Order required_ref=order_ref required_field=deposit_required_minor accepted=[held, dispatched, partially_delivered]"
+}
+
+operation ConfirmDelivery {
+  actor: Buyer
+  input: [delivery_ref: Text, order_ref: Text, escrow_ref: Text, delivered_quantity: Quantity, confirmed_by: Text]
+  effect: "create DeliveryRecord with status confirmed; set EscrowHold.delivered_quantity to delivered_quantity where escrow_ref = escrow_ref; move Order to partially_delivered where order_ref = order_ref; move EscrowHold to partially_delivered where escrow_ref = escrow_ref"
+  failure: "DeliveryRefused: if the cumulative delivered quantity exceeds the ordered quantity or is lower than a quantity already confirmed, refuse and show the ordered, previously confirmed and newly claimed quantities; offer to raise a dispute instead of overwriting a confirmation"
+  offline: "queue the signed delivery confirmation on the device with the claimed quantity and timestamp; it takes effect only after sync, and no escrow releases against an unsynced confirmation"
+}
+
+operation ReleasePartialDelivery {
+  actor: Buyer
+  input: [settlement_ref: Text, order_ref: Text, escrow_ref: Text, mandate_ref: Text, grantor_ref: Text, release_minor: Integer, today: Date, debit_account: Text, credit_account: Text, debit_minor: Integer, credit_minor: Integer]
+  effect: "create Settlement with status settled; increment EscrowHold.released_minor by release_minor where escrow_ref = escrow_ref"
+  failure: "ReleaseRefused: release is refused before a confirmed or arbitrated delivery, above the delivered-over-ordered proportion of the held amount, above the unreleased remainder, when the stored split percentages do not sum to exactly 100, when the mandate does not cover it, or when the ledger entry is unbalanced; show the delivered proportion, the maximum releasable amount and which check failed, and offer dispute or arbitration instead of a manual override"
+  offline: "refuse offline; escrow never releases on a device claim alone, so queue the release intent and execute only after the delivery confirmation and mandate are verified live"
+  money: "escrow entity=EscrowHold ref=escrow_ref release_from=[partially_delivered, arbitrated] amount_field=amount_minor released_field=released_minor release_amount=release_minor delivered_field=delivered_quantity ordered_field=ordered_quantity"
+  money: "split total=release_minor ref=order_ref parts=[farmer_minor:Order.farmer_pct, aggregator_minor:Order.aggregator_pct, transporter_minor:Order.transporter_pct]"
+  money: "mandate entity=ConsentMandate ref=mandate_ref actor=grantor_ref amount=release_minor operation=release_escrow actor_field=grantor_ref operation_field=scope limit_field=per_transaction_limit_minor total_limit_field=total_limit_minor usage_entity=Settlement usage_ref_field=mandate_ref usage_amount_field=release_minor usage_accepted=[settled] expires_field=expires_on today=today active=[active]"
+  money: "ledger debit_account=debit_account credit_account=credit_account debit_amount=debit_minor credit_amount=credit_minor"
+}
+
+operation CancelOrder {
+  actor: Buyer
+  input: [order_ref: Text, escrow_ref: Text]
+  effect: "move Order to cancelled where order_ref = order_ref; move EscrowHold to refund_pending where escrow_ref = escrow_ref"
+  failure: "CancelRefused: an order already dispatched or partially delivered cannot be cancelled outright; offer a dispute for the undelivered portion instead, and never cancel a settled order"
+  offline: "queue the cancellation request and warn that dispatch may still happen until it syncs; the escrow stays held until the cancellation is confirmed live"
+}
+
+operation RefundUndelivered {
+  actor: Buyer
+  input: [refund_ref: Text, order_ref: Text, escrow_ref: Text, mandate_ref: Text, grantor_ref: Text, refund_minor: Integer, reason: Text, today: Date, debit_account: Text, credit_account: Text, debit_minor: Integer, credit_minor: Integer]
+  effect: "create Refund with status settled; increment EscrowHold.released_minor by refund_minor where escrow_ref = escrow_ref; increment EscrowHold.refunded_minor by refund_minor where escrow_ref = escrow_ref"
+  failure: "RefundRefused: a refund is refused above the unreleased remainder of the hold, while a dispute is open and unarbitrated, when the mandate does not cover it, or when the ledger entry is unbalanced; the refundable ceiling is the undelivered proportion of the order value, so show ordered, delivered and refundable amounts and offer arbitration if the parties disagree"
+  offline: "refuse offline; refunds move money only after live mandate and remainder checks, so queue the request and show it as pending until it settles"
+  money: "escrow entity=EscrowHold ref=escrow_ref release_from=[partially_delivered, arbitrated, refund_pending] amount_field=amount_minor released_field=released_minor release_amount=refund_minor"
+  money: "mandate entity=ConsentMandate ref=mandate_ref actor=grantor_ref amount=refund_minor operation=refund_escrow actor_field=grantor_ref operation_field=scope limit_field=per_transaction_limit_minor total_limit_field=total_limit_minor usage_entity=Refund usage_ref_field=mandate_ref usage_amount_field=refund_minor usage_accepted=[settled] expires_field=expires_on today=today active=[active]"
+  money: "ledger debit_account=debit_account credit_account=credit_account debit_amount=debit_minor credit_amount=credit_minor"
+}
+
+operation RaiseDispute {
+  actor: Party
+  input: [dispute_ref: Text, order_ref: Text, escrow_ref: Text, raised_by: Text, reason: Text]
+  effect: "create Dispute with status open; move Order to disputed where order_ref = order_ref; move EscrowHold to disputed where escrow_ref = escrow_ref"
+  failure: "DisputeRefused: if the order is already settled, closed or under an open dispute, refuse a second dispute and show the existing dispute and its state; raising a dispute freezes further release and refund until arbitration"
+  offline: "queue the dispute with its reason and evidence notes; warn that release or refund may still execute until the dispute syncs, and timestamp the claim on the device"
+}
+
+operation BeginArbitration {
+  actor: Arbitrator
+  input: [dispute_ref: Text]
+  effect: "move Dispute to under_review where dispute_ref = dispute_ref"
+  failure: "DisputeNotOpen: show the arbitrator the open disputes queue; only an open dispute can enter review"
+  offline: "read-only offline; the arbitrator can read synced dispute evidence but cannot change dispute state until reconnected"
+}
+
+operation ResolveDispute {
+  actor: Arbitrator
+  input: [dispute_ref: Text, order_ref: Text, escrow_ref: Text, resolution: Text, awarded_delivered_quantity: Quantity]
+  effect: "move Dispute to arbitrated where dispute_ref = dispute_ref; move Order to arbitrated where order_ref = order_ref; move EscrowHold to arbitrated where escrow_ref = escrow_ref; set EscrowHold.delivered_quantity to awarded_delivered_quantity where escrow_ref = escrow_ref"
+  failure: "ResolutionRefused: if the dispute is not under review or the awarded delivered quantity exceeds the ordered quantity, refuse and show both quantities; an arbitrated quantity then caps release by the same delivered-over-ordered proportion, and the undelivered remainder becomes refundable"
+  offline: "refuse offline; an arbitration decision changes what money may move, so it is recorded live and audited before any release or refund follows it"
+}
+
+operation PostLedgerEntry {
+  actor: Operations
+  input: [entry_ref: Text, order_ref: Text, reference_ref: Text, debit_account: Text, credit_account: Text, debit_minor: Integer, credit_minor: Integer]
+  effect: "create LedgerEntry with status posted"
+  failure: "UnbalancedEntry: debit and credit accounts must differ and debit must equal credit above zero, otherwise refuse and write nothing; corrections are new reversing entries, never edits to a posted entry"
+  offline: "refuse offline; ledger entries post only against a settled funding, release or refund verified live"
+  money: "ledger debit_account=debit_account credit_account=credit_account debit_amount=debit_minor credit_amount=credit_minor"
+}
+
+operation CloseOrder {
+  actor: Operations
+  input: [order_ref: Text, escrow_ref: Text]
+  effect: "move Order to settled where order_ref = order_ref; move EscrowHold to closed where escrow_ref = escrow_ref"
+  failure: "CloseRefused: an order with unreleased escrow, an open dispute or a pending refund cannot close; show the remaining held amount and offer release, refund or arbitration for the remainder"
+  offline: "refuse offline; closing is a live reconciliation against the ledger and escrow remainder"
+}
+
+workflow SettlementPosting {
+  trigger: "partial delivery release settled"
+  steps: [ReleasePartialDelivery, PostLedgerEntry]
+  failure: "keep the settlement, mark the ledger posting pending, tell Operations and the parties honestly that shares are settled but the ledger entry is awaiting posting"
+  retry: "retry the ledger posting with the same settlement reference so it posts once, never twice"
+  compensation: [RaiseDispute]
+}
+
+workflow RefundPosting {
+  trigger: "undelivered refund settled"
+  steps: [RefundUndelivered, PostLedgerEntry]
+  failure: "keep the refund, mark the ledger posting pending, tell Operations and the buyer honestly that the refund settled but the ledger entry is awaiting posting"
+  retry: "retry the ledger posting with the same refund reference so it posts once, never twice"
+  compensation: [RaiseDispute]
+}
+
+logic PartialReleaseProportion {
+  input: "held amount, already released amount, delivered quantity, ordered quantity"
+  output: "maximum cumulative release is the held amount multiplied by delivered over ordered, floored to exact minor units; this release is at most that ceiling minus already released"
+  rule: "delivered quantity is the stored confirmed or arbitrated quantity on the escrow hold, never a caller-supplied percentage; a full release passes only at full delivery"
+}
+
+logic SplitAllocation {
+  input: "release amount and the farmer, aggregator and transporter percentages stored on the order"
+  output: "three shares in exact minor units summing to the release amount"
+  rule: "percentages must sum to exactly 100 or the release is refused; allocation is largest-remainder so no minor unit is created or lost"
+}
+
+logic UndeliveredRefundCeiling {
+  input: "ordered quantity, delivered or arbitrated quantity, order total, already released and refunded amounts"
+  output: "refundable ceiling is the undelivered proportion of the order value and never more than the unreleased escrow remainder"
+  rule: "released plus refunded never exceeds the held amount; a disputed quantity is refundable only after arbitration fixes the delivered quantity"
+}
+
+journey BuyerFundsAndReleases {
+  steps: [CreateOrder, GrantMandate, FundEscrow, track_dispatch, ConfirmDelivery, ReleasePartialDelivery, view_settlement]
+  empty: "no orders yet: explain escrow in one line and offer to create the first order with its split percentages shown before saving"
+  error: "funding or release refused: show which mandate, proportion, split or ledger check failed and the exact amounts, with amend-mandate, dispute and arbitration as next steps, never a dead end"
+  offline: "browse cached orders and escrow balances read-only; queue order drafts, delivery confirmations and cancellation requests; funding, release and refund wait for a live connection"
+}
+
+journey FarmerTracksSettlement {
+  steps: [view_orders, track_dispatch, view_delivery, view_settlement_share, RaiseDispute]
+  empty: "no orders naming this farmer yet: show how an order reaches the farmer and what escrow funding means for payment"
+  error: "settlement lower than expected: show ordered, delivered and released quantities, the stored farmer percentage and the exact share, with dispute as the next step"
+  offline: "cached orders, delivery state and settled shares are readable offline and marked with their last sync time; disputes queue and sync later"
+}
+
+journey AggregatorDispatches {
+  steps: [view_funded_orders, DispatchOrder, track_delivery, view_settlement_share, RaiseDispute]
+  empty: "no funded orders awaiting dispatch: show orders still awaiting buyer escrow funding separately so dispatch is never attempted against an unfunded order"
+  error: "dispatch refused for missing deposit: show stored deposit versus the deposit required on the order record and notify the buyer to fund, never dispatch on a promise"
+  offline: "funded-order list is cached read-only; dispatch itself requires a live deposit check and is refused offline with that reason shown"
+}
+
+journey TransporterDelivers {
+  steps: [view_assigned_orders, track_dispatch, report_arrival, view_settlement_share, RaiseDispute]
+  empty: "no assigned orders: show that assignments arrive when an aggregator dispatches a funded order naming this transporter"
+  error: "delivery quantity contested: show the buyer-confirmed quantity against the transported quantity and offer a dispute; the transporter share follows the same delivered proportion"
+  offline: "assigned orders and route details are cached; arrival reports queue with device timestamps and sync on reconnect, and no share settles against an unsynced report"
+}
+
+journey ArbitratorResolves {
+  steps: [view_open_disputes, BeginArbitration, review_evidence, ResolveDispute, view_outcome]
+  empty: "no open disputes: show recently arbitrated disputes and their outcomes so the queue state is never ambiguous"
+  error: "resolution refused: show ordered versus awarded delivered quantity and the dispute state, and ask for a corrected award within the ordered quantity"
+  offline: "synced dispute evidence is readable offline; beginning review and recording a resolution require a live connection"
+}
+
+journey OperationsAudits {
+  steps: [view_ledger, InitialiseEscrow, PostLedgerEntry, reconcile_escrow, CloseOrder]
+  empty: "no ledger entries yet: show that entries appear when escrow is funded, released or refunded, each balanced debit against credit"
+  error: "unbalanced entry or unreconciled remainder: show debit, credit and the escrow remainder per order and offer a reversing entry or arbitration, never an edit to a posted entry"
+  offline: "ledger and escrow views are cached read-only with last sync time; posting entries and closing orders require a live connection"
+}
+
+view BuyerOrders {
+  entity: Order
+  filter: "status = funded"
+  actor: Buyer
+  empty: "No funded orders yet. Create an order and fund escrow to see it here."
+}
+
+view FarmerSettlements {
+  entity: Settlement
+  aggregate: ["sum(farmer_minor) as farmer_total_minor"]
+  actor: Farmer
+  empty: "No settlements yet. Shares appear here when delivered escrow is released."
+}
+
+view AggregatorSettlements {
+  entity: Settlement
+  aggregate: ["sum(aggregator_minor) as aggregator_total_minor"]
+  actor: Aggregator
+  empty: "No settlements yet. Shares appear here when delivered escrow is released."
+}
+
+view TransporterSettlements {
+  entity: Settlement
+  aggregate: ["sum(transporter_minor) as transporter_total_minor"]
+  actor: Transporter
+  empty: "No settlements yet. Shares appear here when delivered escrow is released."
+}
+
+view ArbitratorDisputes {
+  entity: Dispute
+  filter: "status = open"
+  actor: Arbitrator
+  empty: "No open disputes. Arbitrated disputes remain visible in the audit history."
+}
+
+view OperationsLedger {
+  entity: LedgerEntry
+  aggregate: ["sum(debit_minor) as total_debit_minor", "sum(credit_minor) as total_credit_minor"]
+  actor: Operations
+  empty: "No ledger entries yet. Balanced entries appear with every funding, release and refund."
+}
+
+design FarmDesign {
+  palette: "warm cream ground, deep ink text, one harvest green accent; bright daylight, never dark or moody"
+  type: "one strong grotesque for headlines, one readable sans for body and amounts; five sizes maximum, tabular figures for money"
+  voice: "direct and plain; every amount, quantity and percentage is named, and every refusal says what happens next"
+  motion: "fast and physical; confirmations land with weight, nothing floats or glows"
+  background: "#FAF6EC"
+  ink: "#1C2418"
+  accent: "#2E7D4F"
+  font: "Archivo, sans-serif"
+  skin: editorial
+  native_override: true
+}
+
+surface BuyerApp {
+  journeys: [BuyerFundsAndReleases]
+  design: FarmDesign
+  actors: [Buyer, Aggregator, Operations]
+}
+
+surface FarmerApp {
+  journeys: [FarmerTracksSettlement]
+  design: FarmDesign
+  actors: [Farmer, Buyer, Aggregator]
+}
+
+surface AggregatorApp {
+  journeys: [AggregatorDispatches]
+  design: FarmDesign
+  actors: [Aggregator, Buyer]
+}
+
+surface TransporterApp {
+  journeys: [TransporterDelivers]
+  design: FarmDesign
+  actors: [Transporter, Buyer]
+}
+
+surface ArbitratorConsole {
+  journeys: [ArbitratorResolves]
+  design: FarmDesign
+  actors: [Arbitrator]
+}
+
+surface OperationsConsole {
+  journeys: [OperationsAudits]
+  design: FarmDesign
+  actors: [Operations, Buyer]
+}
+
+policy Money {
+  rule: "every funding, release and refund is audited and idempotent by its reference; amounts are exact minor units in the product currency, never rounded; escrow releases only in delivered-over-ordered proportion, splits by the percentages stored on the order summing to exactly 100, and every movement posts a balanced ledger entry with debit equal to credit above zero"
+}
+
+policy Audit {
+  rule: "every operation, mandate grant and revocation, dispatch, delivery confirmation, release, refund, dispute and arbitration decision is recorded in the automatic audit log with actor, amounts, quantities and references; posted ledger entries and audit records are append-only and corrected only by reversing entries"
+}
+
+policy Access {
+  rule: "each party sees only orders naming them and their own settlement share; mandate limits are visible only to the granting buyer and Operations; arbitrators see only disputes assigned to them"
+}
+
+policy Offline {
+  rule: "money never moves offline: funding, dispatch, release, refund, ledger posting, arbitration decisions and closing require a live check; drafts, delivery confirmations, arrival reports, cancellation and dispute claims queue with device timestamps and take effect only after sync, with pending state always shown"
+}
+
+integration PaymentRail {
+  provider: "to be chosen by the product owner, see the payment provider unknown"
+  purpose: "collect buyer escrow funding and pay out farmer, aggregator and transporter shares and buyer refunds under consent mandates"
+  failure: "if the provider is unavailable or a payout fails, keep the escrow held, mark the movement pending, retry idempotently by reference and tell the affected party honestly; never mark money moved that the provider did not move"
+}
+
+notification DeliveryConfirmedNotice {
+  channel: sms
+  consent: BuyerEscrowConsent
+  operation: ConfirmDelivery
+  template: "Delivery confirmed for your order. Escrow can now release in proportion to the delivered quantity."
+}
+
+notification DisputeOpenedNotice {
+  channel: sms
+  consent: BuyerEscrowConsent
+  operation: RaiseDispute
+  template: "A dispute was opened on your order. Release and refund are frozen until arbitration decides."
+}
+
+budget PerformanceBudget {
+  metric: "operation latency"
+  limit: "to be set with pilot users on rural connections"
+}
+
+unknown PaymentProvider {
+  blocks: [FundEscrow, ReleasePartialDelivery, RefundUndelivered]
+  question: "Which payment provider collects escrow and pays out shares and refunds, and in which currency are minor units denominated?"
+  safe_default: "sandbox ledger only, no real money moves"
+}
+
+unknown MandateLimitFigures {
+  blocks: [GrantMandate, FundEscrow]
+  question: "Are there platform ceilings on the per-transaction and cumulative total mandate limits a buyer may grant, or does each buyer set both figures freely?"
+  safe_default: "buyer sets both limits, no funding without them"
+}
+
+unknown DefaultSplitPercentages {
+  blocks: [CreateOrder, ReleasePartialDelivery]
+  question: "Are there default farmer, aggregator and transporter percentages, or is every split negotiated per order?"
+  safe_default: "no default split, percentages agreed per order"
+}
+
+unknown DepositRequirement {
+  blocks: [CreateOrder, DispatchOrder]
+  question: "How is deposit_required_minor on an order determined: the full order total, a fixed share of it, or negotiated per order?"
+  safe_default: "full order total stored on the order"
+}
+
+unknown ArbitrationAuthority {
+  blocks: [BeginArbitration, ResolveDispute]
+  question: "Who appoints arbitrators, what evidence standard applies to delivered quantity and quality, and within what time must a dispute be decided?"
+  safe_default: "escrow stays frozen until decided"
+}
+
+unknown DeliveryDeadlineAndRefundWindow {
+  blocks: [RefundUndelivered, CancelOrder]
+  question: "After the delivery deadline, how long before the undelivered portion is automatically refundable, and can a buyer cancel after dispatch?"
+  safe_default: "no automatic refund, arbitration decides"
+}
+
+unknown ProduceQualityGrading {
+  blocks: [ConfirmDelivery, RaiseDispute]
+  question: "How is produce quality graded at delivery, and does a quality shortfall reduce the delivered quantity for release purposes or only open a dispute?"
+  safe_default: "quantity only, quality opens a dispute"
+}
+
+unknown PlatformFee {
+  blocks: [ReleasePartialDelivery]
+  question: "Does the platform take a fee from the release, and if so is it inside the three split percentages or on top of them?"
+  safe_default: "no platform fee deducted"
+}
+
+unknown OfflineSyncConflicts {
+  blocks: [ConfirmDelivery, RaiseDispute, CancelOrder]
+  question: "When queued offline claims conflict on sync, for example a delivery confirmation against a cancellation, which claim wins and who is told?"
+  safe_default: "first synced claim wins, dispute offered"
+}
+
+unknown PerformanceTargets {
+  blocks: [PerformanceBudget]
+  question: "What operation latency and daily volume must the product support on rural connections at launch?"
+  safe_default: "measure with pilot users first"
+}
