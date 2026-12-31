@@ -1,0 +1,43 @@
+product Landing {
+  outcome: "Visitors join the waitlist from one page with one button."
+  targets: [web, agent_mcp]
+}
+actor Visitor
+entity Signup {
+  fields: [email: Text, status: Status]
+  lifecycle: [joined]
+  invariant: "one signup per email"
+  privacy: "visible only to the owner"
+}
+operation Join {
+  actor: Visitor
+  input: [email: Text]
+  effect: "create Signup with status joined"
+  failure: "InvalidEmail: explain and keep the typed email"
+  offline: "queue on device, send on reconnect"
+}
+journey JoinWaitlist {
+  steps: [Join, confirmation]
+  empty: "no signups yet: the page still invites, never a dead end"
+  error: "invalid email: keep the typed email and explain"
+  offline: "queued honestly, confirmation on reconnect"
+}
+design PageDesign {
+  palette: "cream ground, ink text, one yellow accent"
+  type: "one strong sans, five sizes maximum"
+  voice: "direct, warm, no hype"
+  motion: "fast and physical"
+  background: "#FFF8E7"
+  ink: "#111212"
+  accent: "#8A6D00"
+  font: "Inter, system-ui, sans-serif"
+  skin: editorial
+  native_override: true
+}
+surface Page {
+  journeys: [JoinWaitlist]
+  design: PageDesign
+}
+policy Access {
+  rule: "visitors create only their own signup; every join audited"
+}
