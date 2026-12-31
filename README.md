@@ -488,6 +488,7 @@ not yet the small-vs-frontier model benchmark.
 - [docs/MIGRATION.md](docs/MIGRATION.md) — from conventional stack, and back out
 - [docs/FAQ.md](docs/FAQ.md) — honest answers
 - [docs/AGENT-CONTEXT.md](docs/AGENT-CONTEXT.md) — `whole context`: map and node slices sized for small agent context windows
+- [docs/LIVING.md](docs/LIVING.md) — `whole alive`: the product as an organism, health score, consent-gated adaptation proposals
 - [AGENTS.md](AGENTS.md) — authoring guide for any agent
 - [BENCHMARK.md](BENCHMARK.md) — measured density + caveats
 - [CHANGELOG.md](CHANGELOG.md)

@@ -146,6 +146,11 @@ W046  error/warning   consent completeness: an operation that moves
                       warning. No consent node at all stays the
                       W009 warning. Read-only/reporting operations
                       are not money-moving.
+W047  error           adapt node incomplete or unconsented: an
+                      adaptation loop must declare sense, when and
+                      propose, and consent must be exactly
+                      "required" -- the organism proposes, it never
+                      self-modifies without consent
 
 Severity policy: clear structural breaks and unresolved references are
 errors; ambiguous or judgement-call rules are warnings. A warning never
@@ -1298,6 +1303,27 @@ def check(graph):
                                [f"blocks {u['fields'].get('blocks')}"],
                                "Ask the human, or proceed on safe_default if declared.",
                                severity="warning"))
+    # ---- W047 adaptation loops (living layer) ------------------------
+    # An adapt node declares a sense -> when -> propose loop. It may
+    # only ever propose: consent must be exactly "required", so no
+    # adaptation applies itself. See docs/LIVING.md.
+    for a in by_kind(graph, "adapt"):
+        miss = _missing(a, ["sense", "when", "propose"])
+        if miss:
+            diags.append(_diag(
+                "W047", a, f"adapt {a['name']} missing {miss}",
+                ["an adaptation loop with no declared sense, trigger "
+                 "or proposal cannot be reviewed before it acts"],
+                f"Declare {miss} on adapt {a['name']}: what it senses, "
+                "when it fires, and the exact change it proposes."))
+        if str(a["fields"].get("consent", "")).strip() != "required":
+            diags.append(_diag(
+                "W047", a,
+                f"adapt {a['name']} consent is not \"required\"",
+                ["the product could modify itself without consent"],
+                f"Set consent: required on adapt {a['name']}. "
+                "Adaptations are proposals until a human or agent "
+                "with authority consents; there is no other mode."))
     return diags
 
 

@@ -33,7 +33,8 @@ value   := STRING | "[" item ("," item)* "]" | WORD
 - `KIND` is one of: `product`, `actor`, `entity`, `operation`,
   `journey`, `surface`, `design`, `policy`, `workflow`,
   `integration`, `consent`, `budget`, `unknown`, `logic`, `view`,
-  `algorithm`.
+  `algorithm`, `notification`, `subscription`,
+  `clock`, `adapt`.
 - `NAME` is PascalCase (`Booking`, `BookHaircut`). The node id is
   `kind:Name`, for example `entity:Booking`.
 - `KEY` is snake_case. Quote any string containing spaces; bare words
@@ -358,6 +359,24 @@ clock BoardClock {
   duration: "10m"
   increment: "5s"
   expiry: FlagFall
+}
+```
+
+### adapt
+
+A declared adaptation loop (living layer, [LIVING.md](LIVING.md)):
+what the product senses, when it fires, and the exact change it
+proposes. `consent` must be exactly `required` (W047): adaptations
+are proposals until a human or authorised agent consents; there is
+no automatic self-modification mode. `whole alive --propose` also
+derives proposals deterministically from graph gaps.
+
+```whole-fragment
+adapt WatchQueue {
+  sense: "offline queue depth per device"
+  when: "queue depth stays above 50 for a day"
+  propose: "add a sync-status surface for Customer"
+  consent: required
 }
 ```
 
@@ -798,6 +817,7 @@ this automatically, and tests fail if this copy is stale).
 | `W044` | error | money equals rule invalid: amount not bound to a declared record field (cross-entity amount equality against stored terms) | Bind the amount to stored terms canonically (money: "equals amount=<Money input> entity=<Entity> ref=<input> field=<Money field>") so it must equal the referenced record's field to the exact minor unit; declare the entity and field it reads. |
 | `W045` | error | money mandate rule invalid: mandate-record gating undeclared/ambiguous (actor, scope, limit, expiry judged against declared today) | Gate the operation on a declared mandate record (money: "mandate entity=<Mandate> ref=<input> actor=<input> amount=<Money input> ...") with actor/operation/limit fields on that entity, active states inside its lifecycle, and expires_field= paired with today=<Date input> so expiry is judged against a declared date, never a hidden clock. |
 | `W046` | error/warning | consent completeness: an operation that moves money but no consent node covers it. Declared money movement (a money: ledger/escrow/split/ rotation rule) uncovered is an error, as is a consent_exemption that is not a justified cash_at_counter/payer_present declaration or that tries to exempt declared money movement; inferred money movement (pay/charge/refund/ payout-shaped name or effect, or increment/ decrement of a Money-typed field) uncovered while consent is declared elsewhere is a warning. No consent node at all stays the W009 warning. Read-only/reporting operations are not money-moving. | Cover the money-moving operation with a consent node listing it in operations: (actor = who grants, limits = cap/expiry/revocation), or name that node on the operation with consent: <ConsentName>; declared money: movement always needs a consent node, and only inferred movement may instead carry a justified consent_exemption: "cash_at_counter: <who is present, what amount is locked, no stored credential or deferred charge>" (or payer_present:). |
+| `W047` | error | adapt node incomplete or unconsented: an adaptation loop must declare sense, when and propose, and consent must be exactly "required" -- the organism proposes, it never self-modifies without consent | Complete the adapt node (sense: what it observes, when: the trigger condition, propose: the exact change it proposes) and set consent: required. Adaptations are proposals until a human or authorised agent consents; there is no automatic self-modification mode. See docs/LIVING.md. |
 
 <!-- END GENERATED W-CODE TABLE -->
 

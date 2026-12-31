@@ -4,6 +4,11 @@
   whole context  <file.whole> [--node <Name>] [--budget <chars>] [--json]
                               compact map, or one node + its dependencies,
                               sized for a small agent context window
+  whole alive    <file.whole> [--json] [--propose]
+                              the product as an organism: senses, memory,
+                              immune system, metabolism, unknowns, health;
+                              --propose adds adaptation proposals
+                              (never auto-applied, consent required)
   whole graph    <file.whole>
   whole simulate <file.whole>
   whole build    <file.whole> [--out dist] [--single-file] [--hashed-assets]
@@ -142,7 +147,8 @@ def main(argv=None):
         return hosted_ops_main([sub] + argv[1:])
     ap = argparse.ArgumentParser(prog="whole")
     ap.add_argument("command", choices=[
-        "check", "context", "graph", "build", "simulate", "native", "serve",
+        "check", "context", "alive", "graph", "build", "simulate",
+        "native", "serve",
         "mcp", "benchmark", "visual", "eject", "import", "sync",
         "registry-list", "registry-verify", "registry-publish",
         "registry-install", "model-benchmark", "playground", "docs",
@@ -195,7 +201,10 @@ def main(argv=None):
                     help="context: cap output at this many characters; "
                          "omissions are named with their fetch command")
     ap.add_argument("--json", action="store_true",
-                    help="context: machine-readable output for agents")
+                    help="context/alive: machine-readable output for agents")
+    ap.add_argument("--propose", action="store_true",
+                    help="alive: include deterministic adaptation "
+                         "proposals (never auto-applied)")
     ap.add_argument("--skip-benchmark", action="store_true")
     ap.add_argument("--test-count", type=int, default=None)
     ap.add_argument("--write", "-w", action="store_true")
@@ -648,6 +657,16 @@ def main(argv=None):
             print(json.dumps([{"code": "W000", "severity": "error",
                                "message": str(e)}], indent=2))
             return 1
+        return 0
+
+    if args.command == "alive":
+        from .alive import alive_json, alive_report, proposals, render_alive
+        if args.json:
+            print(alive_json(graph, propose=args.propose), end="")
+        else:
+            print(render_alive(
+                alive_report(graph),
+                proposals(graph) if args.propose else None), end="")
         return 0
 
     if args.command == "graph":

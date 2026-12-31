@@ -29,7 +29,7 @@ KINDS = {
     "product", "actor", "entity", "operation", "journey", "surface",
     "design", "policy", "workflow", "integration", "consent", "budget",
     "unknown", "logic", "view", "algorithm",
-    "notification", "subscription", "clock",
+    "notification", "subscription", "clock", "adapt",
 }
 
 BLOCK_RE = re.compile(

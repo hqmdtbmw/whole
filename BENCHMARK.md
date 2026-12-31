@@ -6,21 +6,22 @@ Authored intent vs. generated output, checker completeness and simulation, per e
 python3 -m whole.benchmark examples --out BENCHMARK.md
 ```
 
-Generated: 2026-12-31T06:18:23+00:00 (UTC)
+Generated: 2026-12-31T10:22:15+00:00 (UTC)
 
 | Example | Authored lines (total) | Nodes | Checker errors / warnings | Completeness | Simulator | Generated lines (web + manifests) | API endpoints | MCP tools | Ratio | Build |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| barbershop.whole | 81 (96) | 15 | 0 / 3 | 95.0% | 17/17 | 2497 (2280 + 217) | 3 | 3 | 30.83× | ok |
+| barbershop.whole | 81 (96) | 15 | 0 / 3 | 95.0% | 17/17 | 2506 (2289 + 217) | 3 | 3 | 30.94× | ok |
 | broken.whole | 23 (30) | 7 | 8 / 1 | 10.7% | skipped | 0 (0 + 0) | 0 | 0 | — | refused/failed |
-| clinic.whole | 101 (120) | 18 | 0 / 1 | 98.6% | 24/24 | 2724 (2422 + 302) | 4 | 4 | 26.97× | ok |
-| crownry.whole | 710 (816) | 106 | 0 / 3 | 99.3% | 185/185 | 7583 (2915 + 4668) | 41 | 45 | 10.68× | ok |
-| farm-escrow.whole | 183 (222) | 32 | 0 / 1 | 99.2% | 77/77 | 3160 (2029 + 1131) | 11 | 11 | 17.27× | ok |
-| inventory.whole | 106 (126) | 19 | 0 / 1 | 98.7% | 22/22 | 2420 (2102 + 318) | 4 | 4 | 22.83× | ok |
-| logistics.whole | 213 (249) | 35 | 0 / 1 | 99.3% | 49/49 | 3268 (2323 + 945) | 11 | 11 | 15.34× | ok |
-| lvnchess.whole | 495 (571) | 77 | 0 / 3 | 99.0% | 116/116 | 5443 (2657 + 2786) | 24 | 29 | 11.00× | ok |
-| savings-circle.whole | 130 (160) | 22 | 0 / 1 | 98.9% | 48/48 | 2623 (1981 + 642) | 7 | 7 | 20.18× | ok |
-| school-fees.whole | 202 (237) | 34 | 0 / 1 | 99.3% | 43/43 | 3017 (2300 + 717) | 8 | 8 | 14.94× | ok |
-| tinyos.whole | 256 (302) | 34 | 0 / 0 | 100.0% | 40/40 | 2837 (2136 + 701) | 10 | 10 | 11.08× | ok |
+| clinic.whole | 101 (120) | 18 | 0 / 1 | 98.6% | 24/24 | 2733 (2431 + 302) | 4 | 4 | 27.06× | ok |
+| crownry.whole | 710 (816) | 106 | 0 / 3 | 99.3% | 185/185 | 7592 (2924 + 4668) | 41 | 45 | 10.69× | ok |
+| farm-escrow.whole | 183 (222) | 32 | 0 / 1 | 99.2% | 77/77 | 3169 (2038 + 1131) | 11 | 11 | 17.32× | ok |
+| inventory.whole | 106 (126) | 19 | 0 / 1 | 98.7% | 22/22 | 2429 (2111 + 318) | 4 | 4 | 22.92× | ok |
+| landing.whole | 43 (43) | 8 | 0 / 0 | 100.0% | 7/7 | 1990 (1915 + 75) | 1 | 1 | 46.28× | ok |
+| logistics.whole | 213 (249) | 35 | 0 / 1 | 99.3% | 49/49 | 3277 (2332 + 945) | 11 | 11 | 15.38× | ok |
+| lvnchess.whole | 495 (571) | 77 | 0 / 3 | 99.0% | 116/116 | 5452 (2666 + 2786) | 24 | 29 | 11.01× | ok |
+| savings-circle.whole | 130 (160) | 22 | 0 / 1 | 98.9% | 48/48 | 2632 (1990 + 642) | 7 | 7 | 20.25× | ok |
+| school-fees.whole | 202 (237) | 34 | 0 / 1 | 99.3% | 43/43 | 3026 (2309 + 717) | 8 | 8 | 14.98× | ok |
+| tinyos.whole | 256 (302) | 34 | 0 / 0 | 100.0% | 40/40 | 2846 (2145 + 701) | 10 | 10 | 11.12× | ok |
 
 ## Per-example detail
 
@@ -31,8 +32,8 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 3 warning(s); codes: W007×1, W011×1, W013×1
 - Completeness: 95.0%
 - Simulator: 17/17
-- Generated: 2497 lines (2280 web app / 113894 bytes + 217 manifest JSON / 5312 bytes); 3 manifest operation(s), 3 API endpoint(s), 3 MCP tool(s)
-- Ratio (generated / authored): 30.83×
+- Generated: 2506 lines (2289 web app / 114860 bytes + 217 manifest JSON / 5312 bytes); 3 manifest operation(s), 3 API endpoint(s), 3 MCP tool(s)
+- Ratio (generated / authored): 30.94×
 - Build: ok
 
 ### broken.whole
@@ -53,8 +54,8 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 1 warning(s); codes: W007×1
 - Completeness: 98.6%
 - Simulator: 24/24
-- Generated: 2724 lines (2422 web app / 126732 bytes + 302 manifest JSON / 7732 bytes); 4 manifest operation(s), 4 API endpoint(s), 4 MCP tool(s)
-- Ratio (generated / authored): 26.97×
+- Generated: 2733 lines (2431 web app / 127742 bytes + 302 manifest JSON / 7732 bytes); 4 manifest operation(s), 4 API endpoint(s), 4 MCP tool(s)
+- Ratio (generated / authored): 27.06×
 - Build: ok
 
 ### crownry.whole
@@ -64,8 +65,8 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 3 warning(s); codes: W007×3
 - Completeness: 99.3%
 - Simulator: 185/185
-- Generated: 7583 lines (2915 web app / 369225 bytes + 4668 manifest JSON / 138170 bytes); 45 manifest operation(s), 41 API endpoint(s), 45 MCP tool(s)
-- Ratio (generated / authored): 10.68×
+- Generated: 7592 lines (2924 web app / 370430 bytes + 4668 manifest JSON / 138170 bytes); 45 manifest operation(s), 41 API endpoint(s), 45 MCP tool(s)
+- Ratio (generated / authored): 10.69×
 - Build: ok
 
 ### farm-escrow.whole
@@ -75,8 +76,8 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 1 warning(s); codes: W007×1
 - Completeness: 99.2%
 - Simulator: 77/77
-- Generated: 3160 lines (2029 web app / 146002 bytes + 1131 manifest JSON / 30603 bytes); 11 manifest operation(s), 11 API endpoint(s), 11 MCP tool(s)
-- Ratio (generated / authored): 17.27×
+- Generated: 3169 lines (2038 web app / 147217 bytes + 1131 manifest JSON / 30603 bytes); 11 manifest operation(s), 11 API endpoint(s), 11 MCP tool(s)
+- Ratio (generated / authored): 17.32×
 - Build: ok
 
 ### inventory.whole
@@ -86,8 +87,19 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 1 warning(s); codes: W007×1
 - Completeness: 98.7%
 - Simulator: 22/22
-- Generated: 2420 lines (2102 web app / 110017 bytes + 318 manifest JSON / 7648 bytes); 4 manifest operation(s), 4 API endpoint(s), 4 MCP tool(s)
-- Ratio (generated / authored): 22.83×
+- Generated: 2429 lines (2111 web app / 111019 bytes + 318 manifest JSON / 7648 bytes); 4 manifest operation(s), 4 API endpoint(s), 4 MCP tool(s)
+- Ratio (generated / authored): 22.92×
+- Build: ok
+
+### landing.whole
+
+- Authored: 43 non-empty, non-comment lines (43 total, 0 comment, 0 blank; 1217 bytes)
+- Nodes: 8 (actor×1, design×1, entity×1, journey×1, operation×1, policy×1, product×1, surface×1)
+- Checker: 0 error(s), 0 warning(s); codes: none
+- Completeness: 100.0%
+- Simulator: 7/7
+- Generated: 1990 lines (1915 web app / 86788 bytes + 75 manifest JSON / 1636 bytes); 1 manifest operation(s), 1 API endpoint(s), 1 MCP tool(s)
+- Ratio (generated / authored): 46.28×
 - Build: ok
 
 ### logistics.whole
@@ -97,8 +109,8 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 1 warning(s); codes: W007×1
 - Completeness: 99.3%
 - Simulator: 49/49
-- Generated: 3268 lines (2323 web app / 155767 bytes + 945 manifest JSON / 26085 bytes); 11 manifest operation(s), 11 API endpoint(s), 11 MCP tool(s)
-- Ratio (generated / authored): 15.34×
+- Generated: 3277 lines (2332 web app / 156881 bytes + 945 manifest JSON / 26085 bytes); 11 manifest operation(s), 11 API endpoint(s), 11 MCP tool(s)
+- Ratio (generated / authored): 15.38×
 - Build: ok
 
 ### lvnchess.whole
@@ -108,8 +120,8 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 3 warning(s); codes: W007×3
 - Completeness: 99.0%
 - Simulator: 116/116
-- Generated: 5443 lines (2657 web app / 262087 bytes + 2786 manifest JSON / 77609 bytes); 29 manifest operation(s), 24 API endpoint(s), 29 MCP tool(s)
-- Ratio (generated / authored): 11.00×
+- Generated: 5452 lines (2666 web app / 263311 bytes + 2786 manifest JSON / 77609 bytes); 29 manifest operation(s), 24 API endpoint(s), 29 MCP tool(s)
+- Ratio (generated / authored): 11.01×
 - Build: ok
 
 ### savings-circle.whole
@@ -119,8 +131,8 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 1 warning(s); codes: W007×1
 - Completeness: 98.9%
 - Simulator: 48/48
-- Generated: 2623 lines (1981 web app / 125907 bytes + 642 manifest JSON / 17315 bytes); 7 manifest operation(s), 7 API endpoint(s), 7 MCP tool(s)
-- Ratio (generated / authored): 20.18×
+- Generated: 2632 lines (1990 web app / 127118 bytes + 642 manifest JSON / 17315 bytes); 7 manifest operation(s), 7 API endpoint(s), 7 MCP tool(s)
+- Ratio (generated / authored): 20.25×
 - Build: ok
 
 ### school-fees.whole
@@ -130,8 +142,8 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 1 warning(s); codes: W007×1
 - Completeness: 99.3%
 - Simulator: 43/43
-- Generated: 3017 lines (2300 web app / 151128 bytes + 717 manifest JSON / 19474 bytes); 8 manifest operation(s), 8 API endpoint(s), 8 MCP tool(s)
-- Ratio (generated / authored): 14.94×
+- Generated: 3026 lines (2309 web app / 152250 bytes + 717 manifest JSON / 19474 bytes); 8 manifest operation(s), 8 API endpoint(s), 8 MCP tool(s)
+- Ratio (generated / authored): 14.98×
 - Build: ok
 
 ### tinyos.whole
@@ -141,17 +153,17 @@ Generated: 2026-12-31T06:18:23+00:00 (UTC)
 - Checker: 0 error(s), 0 warning(s); codes: none
 - Completeness: 100.0%
 - Simulator: 40/40
-- Generated: 2837 lines (2136 web app / 122164 bytes + 701 manifest JSON / 17406 bytes); 10 manifest operation(s), 10 API endpoint(s), 10 MCP tool(s)
-- Ratio (generated / authored): 11.08×
+- Generated: 2846 lines (2145 web app / 123382 bytes + 701 manifest JSON / 17406 bytes); 10 manifest operation(s), 10 API endpoint(s), 10 MCP tool(s)
+- Ratio (generated / authored): 11.12×
 - Build: ok
 
 ## Summary
 
-- Examples: 11 (10 built, 1 refused/failed)
-- Authored lines (all examples): 2500; generated lines (built only): 35572
-- Mean completeness: 90.7%
-- Mean ratio (built examples only): 18.11×
-- Simulator: 621/621 scenarios passed (checker-clean examples only)
+- Examples: 12 (11 built, 1 refused/failed)
+- Authored lines (all examples): 2543; generated lines (built only): 37652
+- Mean completeness: 91.5%
+- Mean ratio (built examples only): 20.72×
+- Simulator: 628/628 scenarios passed (checker-clean examples only)
 
 ## Methodology
 

@@ -148,6 +148,7 @@ W_REPAIRS = {
     "W044": "Bind the amount to stored terms canonically (money: \"equals amount=<Money input> entity=<Entity> ref=<input> field=<Money field>\") so it must equal the referenced record's field to the exact minor unit; declare the entity and field it reads.",
     "W045": "Gate the operation on a declared mandate record (money: \"mandate entity=<Mandate> ref=<input> actor=<input> amount=<Money input> ...\") with actor/operation/limit fields on that entity, active states inside its lifecycle, and expires_field= paired with today=<Date input> so expiry is judged against a declared date, never a hidden clock.",
     "W046": "Cover the money-moving operation with a consent node listing it in operations: (actor = who grants, limits = cap/expiry/revocation), or name that node on the operation with consent: <ConsentName>; declared money: movement always needs a consent node, and only inferred movement may instead carry a justified consent_exemption: \"cash_at_counter: <who is present, what amount is locked, no stored credential or deferred charge>\" (or payer_present:).",
+    "W047": "Complete the adapt node (sense: what it observes, when: the trigger condition, propose: the exact change it proposes) and set consent: required. Adaptations are proposals until a human or authorised agent consents; there is no automatic self-modification mode. See docs/LIVING.md.",
 }
 
 _W_ROW_RE = re.compile(r"^(W\d{3})\s{2,}(\S+)\s{2,}(\S.*)$")
